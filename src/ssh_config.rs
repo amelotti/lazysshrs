@@ -1,6 +1,9 @@
 use std::collections::HashMap;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use crate::form::HostForm;
 
 #[derive(Debug, Clone)]
 pub struct SshHost {
@@ -133,6 +136,82 @@ impl SshConfig {
         }
 
         Ok(Self { hosts })
+    }
+
+    pub fn save_host(workdir: &Path, form: &HostForm) -> Result<bool, Box<dyn std::error::Error>> {
+        let config_path = workdir.join(&form.folder).join("config");
+        let is_new_file = !config_path.exists();
+
+        if let Some(parent) = config_path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut file = OpenOptions::new().create(true).append(true).open(&config_path)?;
+
+        if config_path.metadata()?.len() > 0 {
+            writeln!(file)?;
+        }
+
+        writeln!(file, "Host {}", form.host)?;
+        writeln!(file, "    Hostname {}", form.hostname)?;
+        writeln!(file, "    User {}", form.user)?;
+
+        if !form.port.is_empty() {
+            writeln!(file, "    Port {}", form.port)?;
+        }
+        if !form.identity_file.is_empty() {
+            writeln!(file, "    IdentityFile {}", form.identity_file)?;
+        }
+        if !form.local_forward.is_empty() {
+            writeln!(file, "    LocalForward {}", form.local_forward)?;
+        }
+
+        Ok(is_new_file)
+    }
+
+    pub fn add_include(main_config: &Path, new_config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let include_line = format!("Include {}", new_config_path.display());
+
+        if main_config.exists() {
+            let content = fs::read_to_string(main_config)?;
+            if !content.contains(&include_line) {
+                let mut file = OpenOptions::new().write(true).truncate(true).open(main_config)?;
+                writeln!(file, "{}", include_line)?;
+                if !content.is_empty() {
+                    writeln!(file)?;
+                    write!(file, "{}", content)?;
+                }
+            }
+        } else {
+            fs::create_dir_all(main_config.parent().unwrap())?;
+            let mut file = OpenOptions::new().create(true).write(true).open(main_config)?;
+            writeln!(file, "{}", include_line)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn remove_host(config_path: &Path, host_name: &str) -> Result<(), Box<dyn std::error::Error>> {
+        if !config_path.exists() {
+            return Ok(());
+        }
+
+        let content = fs::read_to_string(config_path)?;
+        let mut new_content = String::new();
+        let mut skip = false;
+
+        for line in content.lines() {
+            if line.trim().starts_with("Host ") {
+                skip = line.trim() == format!("Host {}", host_name);
+            }
+            if !skip {
+                new_content.push_str(line);
+                new_content.push('\n');
+            }
+        }
+
+        fs::write(config_path, new_content.trim_end())?;
+        Ok(())
     }
 
     fn resolve_include_path(include_value: &str, base_dir: &Path) -> Result<PathBuf, Box<dyn std::error::Error>> {

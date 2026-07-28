@@ -12,7 +12,6 @@ use ratatui::{
     Frame, Terminal,
 };
 use std::io;
-use std::path::Path;
 
 use crate::ssh_config::{SshConfig, SshHost};
 use crate::form::HostForm;
@@ -400,83 +399,12 @@ impl App {
     }
     
     fn save_host(&mut self) -> Result<(), Box<dyn std::error::Error>> {
-        use std::fs::{self, OpenOptions};
-        use std::io::Write;
-        
-        let config_path = self.app_config.get_workdir().join(&self.form.folder).join("config");
-        let is_new_file = !config_path.exists();
-        
-        // Criar diretório se não existir
-        if let Some(parent) = config_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        
-        // Abrir arquivo para escrita
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&config_path)?;
-        
-        // Escrever configuração do host
-        if config_path.metadata()?.len() > 0 {
-            writeln!(file)?; // Linha em branco se arquivo não estiver vazio
-        }
-        
-        writeln!(file, "Host {}", self.form.host)?;
-        writeln!(file, "    Hostname {}", self.form.hostname)?;
-        writeln!(file, "    User {}", self.form.user)?;
-        
-        if !self.form.port.is_empty() {
-            writeln!(file, "    Port {}", self.form.port)?;
-        }
-        if !self.form.identity_file.is_empty() {
-            writeln!(file, "    IdentityFile {}", self.form.identity_file)?;
-        }
-        if !self.form.local_forward.is_empty() {
-            writeln!(file, "    LocalForward {}", self.form.local_forward)?;
-        }
-        
-        // Adicionar Include se for arquivo novo
+        let workdir = self.app_config.get_workdir();
+        let is_new_file = SshConfig::save_host(&workdir, &self.form)?;
         if is_new_file {
-            self.add_include_to_main_config(&config_path)?;
+            let config_path = workdir.join(&self.form.folder).join("config");
+            SshConfig::add_include(&self.app_config.get_main_config_path(), &config_path)?;
         }
-        
-        Ok(())
-    }
-    
-    fn add_include_to_main_config(&self, new_config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-        use std::fs::{self, OpenOptions};
-        use std::io::Write;
-        
-        let main_config = self.app_config.get_main_config_path();
-        
-        let include_line = format!("Include {}", new_config_path.display());
-        
-        if main_config.exists() {
-            let content = fs::read_to_string(&main_config)?;
-            if !content.contains(&include_line) {
-                // Reescrever arquivo com Include no início
-                let mut file = OpenOptions::new()
-                    .write(true)
-                    .truncate(true)
-                    .open(&main_config)?;
-                
-                writeln!(file, "{}", include_line)?;
-                if !content.is_empty() {
-                    writeln!(file)?; // Linha em branco
-                    write!(file, "{}", content)?;
-                }
-            }
-        } else {
-            // Criar arquivo principal se não existir
-            fs::create_dir_all(main_config.parent().unwrap())?;
-            let mut file = OpenOptions::new()
-                .create(true)
-                .write(true)
-                .open(&main_config)?;
-            writeln!(file, "{}", include_line)?;
-        }
-        
         Ok(())
     }
 
@@ -660,63 +588,20 @@ impl App {
     
     fn update_host(&mut self) -> Result<(), Box<dyn std::error::Error>> {
         if let Some(host_index) = self.editing_host_index {
-            // Para edição, precisamos remover o host antigo e adicionar o novo
-            // Por simplicidade, vamos apenas atualizar os dados na memória
-            // e depois reescrever o arquivo
-            self.remove_host_from_file(host_index)?;
+            if let Some(host) = self.hosts.get(host_index) {
+                let config_path = match &host.source_dir {
+                    Some(dir) => self.app_config.get_workdir().join(dir).join("config"),
+                    None => self.app_config.get_main_config_path(),
+                };
+                let host_name = host.name.clone();
+                SshConfig::remove_host(&config_path, &host_name)?;
+            }
             self.save_host()?;
         }
         Ok(())
     }
     
-    fn remove_host_from_file(&mut self, host_index: usize) -> Result<(), Box<dyn std::error::Error>> {
-        use std::fs;
-        
-        if let Some(host) = self.hosts.get(host_index) {
-            let source_dir = host.source_dir.clone().unwrap_or_else(|| "ssh".to_string());
-            let config_path = if source_dir == "ssh" {
-                self.app_config.get_main_config_path()
-            } else {
-                self.app_config.get_workdir().join(&source_dir).join("config")
-            };
-            
-            if config_path.exists() {
-                let content = fs::read_to_string(&config_path)?;
-                let mut new_content = String::new();
-                let mut lines = content.lines();
-                let mut _skip_until_next_host = false;
-                
-                while let Some(line) = lines.next() {
-                    let trimmed = line.trim();
-                    
-                    if trimmed.starts_with("Host ") {
-                        if trimmed == format!("Host {}", host.name) {
-                            // Pular linhas até o próximo Host ou fim do arquivo
-                            while let Some(next_line) = lines.next() {
-                                let next_trimmed = next_line.trim();
-                                if next_trimmed.starts_with("Host ") {
-                                    new_content.push_str(next_line);
-                                    new_content.push('\n');
-                                    break;
-                                }
-                            }
-                            // Continuar processamento
-                        } else {
-                            new_content.push_str(line);
-                            new_content.push('\n');
-                        }
-                    } else {
-                        new_content.push_str(line);
-                        new_content.push('\n');
-                    }
-                }
-                
-                fs::write(&config_path, new_content)?;
-            }
-        }
-        
-        Ok(())
-    }
+
     
     fn test_connectivity(&mut self, host: &SshHost) {
         if let (Some(hostname), Some(port)) = (&host.hostname, host.port) {
@@ -786,13 +671,17 @@ impl App {
     fn connect_ssh(&mut self, host: &SshHost) -> Result<(), Box<dyn std::error::Error>> {
         use crossterm::{
             execute,
-            terminal::{disable_raw_mode, enable_raw_mode, LeaveAlternateScreen, EnterAlternateScreen},
+            terminal::{disable_raw_mode, enable_raw_mode, LeaveAlternateScreen, EnterAlternateScreen, Clear, ClearType},
+            cursor::Show,
         };
         use std::io;
         
         // Sair completamente do modo TUI
         disable_raw_mode()?;
         execute!(io::stdout(), LeaveAlternateScreen)?;
+        
+        // Limpar tela e mostrar cursor
+        execute!(io::stdout(), Clear(ClearType::All), Show)?;
         
         // Executar conexão SSH
         let result = ConnectivityTest::connect_ssh(&host.name);
