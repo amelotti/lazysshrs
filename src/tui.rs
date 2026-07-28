@@ -255,6 +255,9 @@ impl App {
             .map(|host| {
                 if host.is_separator {
                     ListItem::new(Line::from(Span::styled(&host.name, Style::default().fg(Color::Gray))))
+                } else if !host.aliases.is_empty() {
+                    let label = format!("{} ({})", host.name, host.aliases.join(", "));
+                    ListItem::new(Line::from(Span::raw(label)))
                 } else {
                     ListItem::new(Line::from(Span::raw(&host.name)))
                 }
@@ -279,6 +282,13 @@ impl App {
                     Span::raw(&host.name),
                 ]),
             ];
+
+            if !host.aliases.is_empty() {
+                lines.push(Line::from(vec![
+                    Span::styled("Aliases: ", Style::default().fg(Color::Yellow)),
+                    Span::raw(host.aliases.join(", ")),
+                ]));
+            }
 
             if let Some(hostname) = &host.hostname {
                 lines.push(Line::from(vec![

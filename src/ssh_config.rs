@@ -8,6 +8,7 @@ use crate::form::HostForm;
 #[derive(Debug, Clone)]
 pub struct SshHost {
     pub name: String,
+    pub aliases: Vec<String>,
     pub hostname: Option<String>,
     pub user: Option<String>,
     pub port: Option<u16>,
@@ -75,6 +76,7 @@ impl SshConfig {
                         
                         hosts.push(SshHost {
                             name: format!("── {} ──", dir_name),
+                            aliases: vec![],
                             hostname: None,
                             user: None,
                             port: None,
@@ -92,8 +94,12 @@ impl SshConfig {
                     if let Some(host) = current_host.take() {
                         hosts.push(host);
                     }
+                    let mut parts_iter = value.split_whitespace();
+                    let name = parts_iter.next().unwrap_or(value).to_string();
+                    let aliases = parts_iter.map(|s| s.to_string()).collect();
                     current_host = Some(SshHost {
-                        name: value.to_string(),
+                        name,
+                        aliases,
                         hostname: None,
                         user: None,
                         port: None,
@@ -202,7 +208,8 @@ impl SshConfig {
 
         for line in content.lines() {
             if line.trim().starts_with("Host ") {
-                skip = line.trim() == format!("Host {}", host_name);
+                let first_alias = line.trim()[5..].split_whitespace().next().unwrap_or("");
+                skip = first_alias == host_name;
             }
             if !skip {
                 new_content.push_str(line);
