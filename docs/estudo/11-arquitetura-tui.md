@@ -239,22 +239,48 @@ fica sem eco e com as quebras de linha erradas (conserta-se com o comando
 chamada quando o programa entra em pânico, que restaura o terminal antes de
 mostrar a mensagem.
 
-## Suspender a TUI para rodar o ssh
+## Suspender a TUI para rodar o ssh ou o editor
 
-`src/tui.rs`, `run_ssh`, é o fluxo mais delicado:
+O ssh e o editor (`E`) precisam do terminal inteiro. A função `suspended`
+(`src/tui.rs`) faz a suspensão para qualquer programa externo:
 
 ```
 1. ratatui::restore()           sai do raw mode e da tela alternativa
 2. execute!(stdout, Show)       mostra o cursor (o ratatui o escondeu)
-3. Command::new("ssh").status() o ssh assume o terminal até terminar
-4. (se o ssh falhou)            espera um Enter, para dar tempo de ler o erro
-5. enable_raw_mode() + EnterAlternateScreen   volta para a TUI
-6. terminal.clear()             força um redesenho completo
+3. run()                        o programa externo assume o terminal até terminar
+4. enable_raw_mode() + EnterAlternateScreen   volta para a TUI
+5. terminal.clear()             força um redesenho completo
 ```
 
-O passo 6 existe por causa do buffer com diferença: o ratatui acha que a tela
+Ela é **genérica** sobre o que o programa devolve, e recebe o "miolo" como
+closure:
+
+```rust
+fn suspended<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> Result<T> {
+    // passos 1 e 2
+    let output = run();
+    // passos 4 e 5
+    Ok(output)
+}
+
+// o ssh pausa para mostrar o erro, se houver
+suspended(terminal, || { if let Err(msg) = connectivity::connect_ssh(host) { /* ... */ } })
+
+// o editor devolve seu resultado para o App mostrar
+let result = suspended(terminal, || editor::open(&file, line))?;
+app.editor_finished(result);
+```
+
+Esse padrão ("preparar, executar o miolo, desfazer") é muito comum. Passar o
+miolo como closure garante que a preparação e a limpeza nunca fiquem
+descasadas, porque elas existem num lugar só. É a mesma ideia de um
+`try/finally` ou de um *context manager* (`with`) em Python. `FnOnce` é o
+trait de closure mais permissivo: aceita qualquer closure que possa ser
+chamada ao menos uma vez.
+
+O passo 5 existe por causa do buffer com diferença: o ratatui acha que a tela
 ainda mostra o último quadro e enviaria só as diferenças, deixando restos da
-sessão ssh na tela. O `clear` faz o próximo `draw` enviar tudo.
+sessão ssh ou do editor na tela. O `clear` faz o próximo `draw` enviar tudo.
 
 O código original também deixava a **captura de mouse** ligada durante o ssh,
 o que injetava sequências de escape estranhas na sessão remota. Como o app

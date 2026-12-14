@@ -401,6 +401,81 @@ Detalhes assim parecem pequenos, mas fazem diferença na usabilidade:
 selecionar o primeiro item depois de cada exclusão obrigaria o usuário a
 navegar de volta toda vez.
 
+## 11. Backups com rotação
+
+`src/backup.rs` guarda as últimas N versões de cada arquivo. Duas ideias
+simples sustentam o algoritmo, e um bug real mostra por que os detalhes
+importam.
+
+### Nomes que se ordenam sozinhos
+
+Cada versão tem como nome a data e a hora, do campo mais significativo para o
+menos significativo: `2026-12-14_10-30-05.123`. Com todos os campos de
+tamanho fixo (zeros à esquerda), **a ordem alfabética é a ordem
+cronológica**. A rotação, então, é só:
+
+```rust
+versions.sort();                                          // O(n log n)
+let excess = versions.len().saturating_sub(self.keep);
+for old in &versions[..excess] { fs::remove_file(old)?; } // apaga as mais antigas
+```
+
+Não é preciso ler datas de modificação nem guardar um índice à parte: o
+próprio nome é a chave de ordenação. É o mesmo motivo pelo qual o formato de
+data ISO 8601 (`AAAA-MM-DD`) é o preferido para nomes de arquivo.
+
+### O bug: reaproveitar um nome livre
+
+Dois backups no mesmo milissegundo teriam o mesmo nome. A primeira versão do
+código resolvia isso com o **primeiro nome livre**: `T`, depois `T-1`, `T-2`...
+Os testes rodam rápido o bastante para cair nesse caso, e um deles falhou
+assim, com `keep = 3` e cinco backups seguidos:
+
+```
+backup 0 → "T"      pasta: T
+backup 1 → "T-1"    pasta: T, T-1
+backup 2 → "T-2"    pasta: T, T-1, T-2
+backup 3 → "T-3"    pasta: T, T-1, T-2, T-3  → rotação apaga "T"
+backup 4 → "T"  ⚠   "T" está livre de novo!   → ordenado como o MAIS ANTIGO
+                    pasta: T, T-1, T-2, T-3  → rotação apaga "T": o backup novo some
+```
+
+A versão mais recente, justamente a que mais importa, era apagada. A causa é
+uma **quebra de invariante**: a rotação depende de "nome maior = versão mais
+nova", e o "primeiro nome livre" viola isso quando um nome antigo é liberado.
+
+A correção restaura a invariante: o sufixo novo é sempre **maior que o maior
+existente** (`T-004`, nunca `T`), com três dígitos para a ordem alfabética
+continuar igual à numérica (`T-010` vem depois de `T-002`; sem o zero,
+`T-10` viria antes de `T-2`).
+
+Lições:
+
+- Quando um algoritmo depende de uma **invariante** ("o nome reflete a
+  ordem"), todo código que cria dados precisa preservá-la, inclusive o
+  tratamento de casos raros.
+- Testes que rodam muito rápido encontram condições de corrida e colisões que
+  quase nunca aparecem no uso real. Um teste que falha "às vezes" é um
+  presente, não um incômodo: aqui, ele falhava em 4 de 5 execuções.
+- O teste de regressão `same_millisecond_never_reuses_a_rotated_name` monta a
+  situação exata do bug, sem depender do relógio.
+
+### Um backup por arquivo, por operação
+
+Mover um host do config principal para outra pasta grava o config principal
+**duas vezes** (remove o bloco, depois acrescenta o `Include`). O backup
+precisa ser do estado *original*, então `touched_files` (`src/ssh_config/edit.rs`)
+lista os arquivos que serão gravados e remove as repetições antes de copiar:
+
+```rust
+let mut seen = HashSet::new();
+files.retain(|f| seen.insert(canonical(f)));   // deduplica mantendo a ordem
+```
+
+`retain` mantém só os itens para os quais a closure devolve `true`, e
+`HashSet::insert` devolve `false` para o que já foi visto. É um idioma comum
+para remover duplicatas preservando a ordem, em O(n).
+
 ## Resumo
 
 | Algoritmo / técnica | Onde | Complexidade |
@@ -416,3 +491,5 @@ navegar de volta toda vez.
 | Fuzzy matching (programação dinâmica) | `score` (crate `fuzzy-matcher`) | O(n · m) por campo |
 | Ordenação estável | `update_search` | O(H log H) |
 | Aritmética modular / saturante | navegação | O(1) |
+| Rotação por nome ordenável | `Backups::rotate` | O(n log n) |
+| Deduplicação com `retain` + `HashSet` | `touched_files` | O(n) |

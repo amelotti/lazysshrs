@@ -34,6 +34,17 @@ Este projeto foi inspirado na ferramenta [lazyssh](https://github.com/Adembc/laz
 - Arquivos novos ganham um `Include` no topo do config principal
 - Antes de gravar, confere se o arquivo não mudou desde a leitura; se mudou, pede para recarregar (`r`)
 - Valida porta, nomes duplicados e caminhos de pasta
+- `E` abre o arquivo do host no seu editor (`$VISUAL`, `$EDITOR` ou `vi`), já na linha do host; ao fechar, a lista é recarregada. Serve para qualquer diretiva que o formulário não cobre
+  - vim, nvim, nano, emacs e similares recebem `+linha`; helix, zed e sublime, `arquivo:linha`; VS Code, `-g arquivo:linha`
+  - editores gráficos precisam esperar o arquivo fechar (ex.: `EDITOR="code -w"`); sem isso, recarregue com `r` depois de salvar
+
+### 💾 Backups
+- Antes de qualquer gravação (formulário, exclusão ou abertura no editor), cada arquivo afetado é copiado para `~/.local/state/lazysshrs/backups/` (ou `$XDG_STATE_HOME/lazysshrs/backups/`)
+- A pasta espelha o caminho do arquivo, e cada versão tem data e hora no nome: `backups/work/config/2026-12-14_10-30-05.123`
+- Ficam as 20 versões mais recentes de cada arquivo (configurável; `0` desliga)
+- Se o backup falhar, nada é gravado
+- Os backups ficam fora do `~/.ssh` de propósito: um `Include conf.d/*` leria cópias deixadas ao lado dos originais
+- Para restaurar, copie a versão desejada de volta, por exemplo: `cp ~/.local/state/lazysshrs/backups/config/<versão> ~/.ssh/config`
 
 ### 🔎 Busca
 - `/` abre a busca fuzzy por nome, alias, HostName e User, ordenada por relevância
@@ -42,6 +53,7 @@ Este projeto foi inspirado na ferramenta [lazyssh](https://github.com/Adembc/laz
 - Arquivo `~/.config/lazysshrs` (TOML), criado na primeira execução:
   ```toml
   workdir = "~/.ssh"
+  backup_keep = 20    # versões de backup por arquivo; 0 desliga
   ```
 
 ## Como usar
@@ -71,6 +83,7 @@ cargo test
 | | `Enter` | conectar |
 | | `/` | buscar |
 | | `a` / `e` / `d` | adicionar / editar / excluir |
+| | `E` | abrir o arquivo do host no `$EDITOR` |
 | | `p` | testar porta TCP |
 | | `r` | recarregar arquivos |
 | | `?` | ajuda |
@@ -102,9 +115,11 @@ src/
 ├── config.rs           # Configuração da aplicação (~/.config/lazysshrs)
 ├── app.rs              # Estado e tratamento de teclas (sem terminal; testável)
 ├── ui.rs               # Renderização das telas
-├── tui.rs              # Terminal, loop de eventos e suspensão para o ssh
+├── tui.rs              # Terminal, loop de eventos e suspensão para ssh/editor
 ├── form.rs             # Campos e validação do formulário de host
 ├── connectivity.rs     # Teste TCP e execução do ssh
+├── editor.rs           # Abertura do $EDITOR na linha certa
+├── backup.rs           # Backups com rotação antes de cada gravação
 └── ssh_config/
     ├── mod.rs          # Modelo (SshHost, Entry, SshConfig)
     ├── parser.rs       # Leitura de arquivos e Include
@@ -116,6 +131,7 @@ src/
 - `ratatui`: Interface TUI (inclui o `crossterm` reexportado)
 - `anyhow`: Erros com contexto
 - `glob`: Globs em `Include`
+- `chrono`: Data e hora locais nos nomes dos backups
 - `fuzzy-matcher`: Busca fuzzy inteligente
 - `serde` + `toml`: Serialização e configuração
 - `home`: Localização do diretório home
