@@ -32,14 +32,54 @@ const PORT: usize = 4;
 /// o desenho, a validação e a gravação percorrem esta tabela. Se o tamanho
 /// não bater com o número de itens, o compilador acusa o erro.
 pub const FIELDS: [Field; 8] = [
-    Field { label: "Pasta", key: None, multi: false, hint: "vazio = config principal" },
-    Field { label: "Host", key: None, multi: false, hint: "nome e aliases, separados por espaço" },
-    Field { label: "HostName", key: Some("HostName"), multi: false, hint: "" },
-    Field { label: "User", key: Some("User"), multi: false, hint: "" },
-    Field { label: "Port", key: Some("Port"), multi: false, hint: "" },
-    Field { label: "IdentityFile", key: Some("IdentityFile"), multi: true, hint: "vários: separe por vírgula" },
-    Field { label: "ProxyJump", key: Some("ProxyJump"), multi: false, hint: "" },
-    Field { label: "LocalForward", key: Some("LocalForward"), multi: true, hint: "ex.: 8080 localhost:80, 9090 db:5432" },
+    Field {
+        label: "Pasta",
+        key: None,
+        multi: false,
+        hint: "vazio = config principal",
+    },
+    Field {
+        label: "Host",
+        key: None,
+        multi: false,
+        hint: "nome e aliases, separados por espaço",
+    },
+    Field {
+        label: "HostName",
+        key: Some("HostName"),
+        multi: false,
+        hint: "",
+    },
+    Field {
+        label: "User",
+        key: Some("User"),
+        multi: false,
+        hint: "",
+    },
+    Field {
+        label: "Port",
+        key: Some("Port"),
+        multi: false,
+        hint: "",
+    },
+    Field {
+        label: "IdentityFile",
+        key: Some("IdentityFile"),
+        multi: true,
+        hint: "vários: separe por vírgula",
+    },
+    Field {
+        label: "ProxyJump",
+        key: Some("ProxyJump"),
+        multi: false,
+        hint: "",
+    },
+    Field {
+        label: "LocalForward",
+        key: Some("LocalForward"),
+        multi: true,
+        hint: "ex.: 8080 localhost:80, 9090 db:5432",
+    },
 ];
 
 /// Estado do formulário.
@@ -75,7 +115,13 @@ impl HostForm {
             .iter()
             // Nomes com espaço voltam entre aspas, para sobreviver à ida e
             // volta pelo `split_args`.
-            .map(|n| if n.contains(char::is_whitespace) { format!("\"{n}\"") } else { n.clone() })
+            .map(|n| {
+                if n.contains(char::is_whitespace) {
+                    format!("\"{n}\"")
+                } else {
+                    n.clone()
+                }
+            })
             .collect::<Vec<_>>()
             .join(" ");
         // `.iter().enumerate()` dá `(índice, &Field)`.
@@ -152,8 +198,13 @@ impl HostForm {
             // declarado no retorno.
             return Err("Host é obrigatório".into());
         }
-        if let Some(bad) = names.iter().find(|n| n.contains(['*', '?', '#']) || n.starts_with('!')) {
-            return Err(format!("nome inválido: {bad} (padrões não são editáveis aqui)"));
+        if let Some(bad) = names
+            .iter()
+            .find(|n| n.contains(['*', '?', '#']) || n.starts_with('!'))
+        {
+            return Err(format!(
+                "nome inválido: {bad} (padrões não são editáveis aqui)"
+            ));
         }
         let port = self.values[PORT].trim();
         // `parse::<u16>()` com turbofish, porque aqui não há um tipo de
@@ -162,7 +213,12 @@ impl HostForm {
             return Err(format!("porta inválida: {port}"));
         }
         // Quebras de linha corromperiam o arquivo (cada linha é uma diretiva).
-        if let Some((i, _)) = self.values.iter().enumerate().find(|(_, v)| v.contains(['\n', '\r'])) {
+        if let Some((i, _)) = self
+            .values
+            .iter()
+            .enumerate()
+            .find(|(_, v)| v.contains(['\n', '\r']))
+        {
             return Err(format!("{} não pode ter quebra de linha", FIELDS[i].label));
         }
         Ok(())
@@ -174,7 +230,10 @@ impl HostForm {
     /// do workdir.
     pub fn validate_folder(&self) -> Result<(), String> {
         let folder = self.folder();
-        if folder.starts_with('/') || folder.starts_with('~') || folder.split('/').any(|p| p == "..") {
+        if folder.starts_with('/')
+            || folder.starts_with('~')
+            || folder.split('/').any(|p| p == "..")
+        {
             return Err("Pasta deve ser relativa ao workdir, sem '..'".into());
         }
         Ok(())
@@ -194,7 +253,12 @@ impl HostForm {
                 let key = field.key?;
                 let value = value.trim();
                 let values = if field.multi {
-                    value.split(',').map(str::trim).filter(|v| !v.is_empty()).map(String::from).collect()
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|v| !v.is_empty())
+                        .map(String::from)
+                        .collect()
                 } else if value.is_empty() {
                     vec![]
                 } else {
@@ -203,7 +267,10 @@ impl HostForm {
                 Some((key, values))
             })
             .collect();
-        HostSpec { names: self.names(), fields }
+        HostSpec {
+            names: self.names(),
+            fields,
+        }
     }
 }
 
@@ -245,7 +312,14 @@ mod tests {
         // 7 = LocalForward, 3 = User (veja a ordem em `FIELDS`).
         let spec = form(&[(HOST, "a b"), (7, "1 x:1, 2 y:2,"), (3, "  ")]).spec();
         assert_eq!(spec.names, vec!["a", "b"]);
-        let get = |k: &str| spec.fields.iter().find(|(key, _)| *key == k).unwrap().1.clone();
+        let get = |k: &str| {
+            spec.fields
+                .iter()
+                .find(|(key, _)| *key == k)
+                .unwrap()
+                .1
+                .clone()
+        };
         assert_eq!(get("LocalForward"), vec!["1 x:1", "2 y:2"]);
         assert!(get("User").is_empty());
     }

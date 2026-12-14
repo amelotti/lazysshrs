@@ -114,7 +114,9 @@ pub(super) fn split_line(line: &str) -> Option<(&str, &str)> {
     // caractere que satisfaz a condição. `c: char` anota o tipo do parâmetro
     // porque `find` aceita vários tipos de padrão e o compilador precisa
     // saber qual usamos.
-    let end = line.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(line.len());
+    let end = line
+        .find(|c: char| c.is_whitespace() || c == '=')
+        .unwrap_or(line.len());
     // `split_at` divide a fatia em duas, na posição dada, devolvendo uma
     // *tupla*. `let (a, b) = ...` desestrutura a tupla em duas variáveis.
     let (key, rest) = line.split_at(end);
@@ -193,7 +195,9 @@ fn parse(
             // `*needs_header` *desreferencia*: lê o `bool` para o qual a
             // referência aponta. Para escrever, também usamos `*`.
             if *needs_header {
-                entries.push(Entry::Group { label: config.label_for(path) });
+                entries.push(Entry::Group {
+                    label: config.label_for(path),
+                });
                 *needs_header = false;
             }
             // `host` é *movido* para dentro do `Vec`: a posse passa para a
@@ -207,7 +211,9 @@ fn parse(
         // `let ... else`: se o padrão não casar, executa o `else`, que
         // precisa sair do fluxo (`continue`, `return`, `break`...). É uma
         // forma enxuta de "pule linhas vazias e comentários".
-        let Some((key, value)) = split_line(line) else { continue };
+        let Some((key, value)) = split_line(line) else {
+            continue;
+        };
 
         // `to_ascii_lowercase()` cria uma `String` nova; `.as_str()` empresta
         // como `&str` para podermos comparar com literais nos padrões.
@@ -241,7 +247,9 @@ fn parse(
             //
             // Este braço usa uma guarda (`if ...`): mesmo com a chave
             // "include", se a condição falhar o `match` segue para o `_`.
-            "include" if (current.is_none() && !in_match) || !line.starts_with(char::is_whitespace) => {
+            "include"
+                if (current.is_none() && !in_match) || !line.starts_with(char::is_whitespace) =>
+            {
                 finish(current.take(), &mut entries, &mut needs_header);
                 in_match = false;
                 for pattern in split_args(value) {
@@ -257,7 +265,9 @@ fn parse(
                         // conteúdo.
                         if child.iter().any(|e| matches!(e, Entry::Host(_))) {
                             if !matches!(child.first(), Some(Entry::Group { .. })) {
-                                entries.push(Entry::Group { label: config.label_for(&canonical(&file)) });
+                                entries.push(Entry::Group {
+                                    label: config.label_for(&canonical(&file)),
+                                });
                             }
                             // `extend` move todos os itens de `child` para o
                             // fim de `entries`.
@@ -273,7 +283,10 @@ fn parse(
                 // `Option<&mut SshHost>`, permitindo alterar o host de dentro
                 // sem tirá-lo do `Option`.
                 if let Some(host) = current.as_mut() {
-                    host.directives.push(Directive { key: key.to_string(), value: value.to_string() });
+                    host.directives.push(Directive {
+                        key: key.to_string(),
+                        value: value.to_string(),
+                    });
                     host.lines.end = idx + 1;
                 }
             }
@@ -291,7 +304,11 @@ fn resolve_include(workdir: &Path, pattern: &str) -> Vec<PathBuf> {
     let path = expand_tilde(pattern);
     // `if` em Rust é uma *expressão*: devolve um valor. Não existe operador
     // ternário (`? :`) porque `if/else` já cumpre esse papel.
-    let path = if path.is_absolute() { path } else { workdir.join(path) };
+    let path = if path.is_absolute() {
+        path
+    } else {
+        workdir.join(path)
+    };
     let text = path.to_string_lossy();
     if text.contains(['*', '?', '[']) {
         // `glob::glob` devolve `Result<iterador de Result<PathBuf>>`: o
@@ -299,7 +316,12 @@ fn resolve_include(workdir: &Path, pattern: &str) -> Vec<PathBuf> {
         let mut files: Vec<PathBuf> = glob::glob(&text)
             // `filter_map(Result::ok)` descarta os itens com erro: `ok()`
             // converte `Result` em `Option`.
-            .map(|paths| paths.filter_map(Result::ok).filter(|p| p.is_file()).collect())
+            .map(|paths| {
+                paths
+                    .filter_map(Result::ok)
+                    .filter(|p| p.is_file())
+                    .collect()
+            })
             // Padrão inválido: lista vazia (`Vec::default()`).
             .unwrap_or_default();
         files.sort();
@@ -350,7 +372,10 @@ mod tests {
     // `Debug` e `PartialEq`).
     #[test]
     fn split_line_accepts_all_separators() {
-        assert_eq!(split_line("HostName example.com"), Some(("HostName", "example.com")));
+        assert_eq!(
+            split_line("HostName example.com"),
+            Some(("HostName", "example.com"))
+        );
         assert_eq!(split_line("\tPort\t2222"), Some(("Port", "2222")));
         assert_eq!(split_line("User=root"), Some(("User", "root")));
         assert_eq!(split_line("User = root"), Some(("User", "root")));
@@ -407,9 +432,16 @@ mod tests {
         let hosts: Vec<_> = config.hosts().collect();
         // Turbofish `::<Vec<_>>`: outra forma de dizer ao `collect` qual tipo
         // montar, quando não há uma variável com tipo declarado.
-        assert_eq!(hosts.iter().map(|h| h.name()).collect::<Vec<_>>(), vec!["a", "d"]);
+        assert_eq!(
+            hosts.iter().map(|h| h.name()).collect::<Vec<_>>(),
+            vec!["a", "d"]
+        );
         // O terceiro argumento é a mensagem mostrada se a asserção falhar.
-        assert_eq!(hosts[0].directives.len(), 1, "Match não pode vazar para o host anterior");
+        assert_eq!(
+            hosts[0].directives.len(),
+            1,
+            "Match não pode vazar para o host anterior"
+        );
         assert_eq!(hosts[0].lines, 0..2);
     }
 
@@ -417,7 +449,11 @@ mod tests {
     fn follows_includes_with_globs_relative_paths_and_cycles() {
         let dir = TempDir::new().unwrap();
         let root = dir.path();
-        write(root, "config", "Include work/config\nInclude conf.d/*.conf\nHost main1\n");
+        write(
+            root,
+            "config",
+            "Include work/config\nInclude conf.d/*.conf\nHost main1\n",
+        );
         // `work/config` inclui o principal de volta: o ciclo precisa ser
         // ignorado, sem laço infinito.
         write(root, "work/config", "Include config\nHost w1\n");
@@ -427,7 +463,16 @@ mod tests {
         let config = SshConfig::load(root).unwrap();
         assert_eq!(
             names(&config),
-            vec!["[work]", "w1", "[conf.d/a.conf]", "a1", "[conf.d/b.conf]", "b1", "[config]", "main1"]
+            vec![
+                "[work]",
+                "w1",
+                "[conf.d/a.conf]",
+                "a1",
+                "[conf.d/b.conf]",
+                "b1",
+                "[config]",
+                "main1"
+            ]
         );
         assert_eq!(config.files.len(), 5);
     }

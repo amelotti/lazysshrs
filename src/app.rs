@@ -152,7 +152,12 @@ impl App {
     /// (`next_back`), o que usamos em `reload`. O `'_` é um *lifetime anônimo*:
     /// "o iterador empresta `self` por algum tempo; o compilador que deduza".
     fn host_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
-        self.config.entries.iter().enumerate().filter(|(_, e)| e.as_host().is_some()).map(|(i, _)| i)
+        self.config
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.as_host().is_some())
+            .map(|(i, _)| i)
     }
 
     fn select_index(&mut self, index: Option<usize>) {
@@ -165,7 +170,10 @@ impl App {
     /// nesse índice (pode estar fora da faixa) → host (pode ser cabeçalho).
     /// `and_then` encadeia cada passo e para no primeiro `None`.
     pub fn selected_host(&self) -> Option<&SshHost> {
-        self.list_state.selected().and_then(|i| self.config.entries.get(i)).and_then(Entry::as_host)
+        self.list_state
+            .selected()
+            .and_then(|i| self.config.entries.get(i))
+            .and_then(Entry::as_host)
     }
 
     /// Host destacado na lista de resultados da busca.
@@ -194,7 +202,10 @@ impl App {
             return;
         }
         // Posição do host selecionado dentro de `hosts`.
-        let current = self.list_state.selected().and_then(|s| hosts.iter().position(|&i| i == s));
+        let current = self
+            .list_state
+            .selected()
+            .and_then(|s| hosts.iter().position(|&i| i == s));
         let last = hosts.len() - 1;
         // `match` com guardas, avaliadas em ordem: o primeiro braço que casar
         // vence.
@@ -252,14 +263,20 @@ impl App {
             return;
         }
         // O host sumiu (ex.: foi excluído): fica no vizinho mais próximo.
-        let next = self.host_indices().find(|&i| i >= previous_index).or_else(|| self.host_indices().next_back());
+        let next = self
+            .host_indices()
+            .find(|&i| i >= previous_index)
+            .or_else(|| self.host_indices().next_back());
         self.select_index(next);
     }
 
     // ---- popups e ping -------------------------------------------------
 
     fn error(&mut self, message: String) {
-        self.popup = Some(Popup { title: "Erro".into(), message });
+        self.popup = Some(Popup {
+            title: "Erro".into(),
+            message,
+        });
     }
 
     /// Chamado a cada volta do loop: recebe resultados de tarefas em segundo plano.
@@ -288,7 +305,9 @@ impl App {
     }
 
     fn start_ping(&mut self) {
-        let Some(host) = self.selected_host() else { return };
+        let Some(host) = self.selected_host() else {
+            return;
+        };
         // Copiamos o hostname para uma `String` porque ele vai para outra
         // thread, que precisa ser dona dos dados (não pode guardar um `&str`
         // emprestado do `App`).
@@ -397,7 +416,12 @@ impl App {
             KeyCode::Esc => self.screen = Screen::List,
             KeyCode::Enter => {
                 // Leva para a lista principal o host destacado na busca.
-                if let Some(&i) = self.search.state.selected().and_then(|s| self.search.results.get(s)) {
+                if let Some(&i) = self
+                    .search
+                    .state
+                    .selected()
+                    .and_then(|s| self.search.results.get(s))
+                {
                     self.select_index(Some(i));
                 }
                 self.screen = Screen::List;
@@ -426,16 +450,25 @@ impl App {
         let current = self.search.state.selected().unwrap_or(0);
         // `rem_euclid` é o resto que nunca fica negativo: -1 rem_euclid 5 = 4.
         // (O operador `%` daria -1.) É o que faz a seleção dar a volta.
-        self.search.state.select(Some((current as isize + delta).rem_euclid(len as isize) as usize));
+        self.search.state.select(Some(
+            (current as isize + delta).rem_euclid(len as isize) as usize
+        ));
     }
 
     /// Melhor pontuação fuzzy entre os nomes, o HostName e o User do host.
     fn score(&self, host: &SshHost, query: &str) -> Option<i64> {
         // `chain` concatena iteradores. Um `Option` também é iterável (0 ou 1
         // item), então dá para encadear `host.get(...)` direto.
-        let fields = host.names.iter().map(String::as_str).chain(host.get("HostName")).chain(host.get("User"));
+        let fields = host
+            .names
+            .iter()
+            .map(String::as_str)
+            .chain(host.get("HostName"))
+            .chain(host.get("User"));
         // `max()` de um iterador vazio é `None`: nenhum campo casou.
-        fields.filter_map(|f| self.matcher.fuzzy_match(f, query)).max()
+        fields
+            .filter_map(|f| self.matcher.fuzzy_match(f, query))
+            .max()
     }
 
     fn update_search(&mut self) {
@@ -452,13 +485,23 @@ impl App {
             .enumerate()
             .filter_map(|(i, e)| e.as_host().map(|h| (i, h)))
             // Consulta vazia mostra todos os hosts, com pontuação 0.
-            .filter_map(|(i, h)| if query.is_empty() { Some((i, 0)) } else { self.score(h, &query).map(|s| (i, s)) })
+            .filter_map(|(i, h)| {
+                if query.is_empty() {
+                    Some((i, 0))
+                } else {
+                    self.score(h, &query).map(|s| (i, s))
+                }
+            })
             .collect();
         // Ordenação estável: empates mantêm a ordem do arquivo.
         // `b.1.cmp(&a.1)` (b antes de a) ordena do maior para o menor.
         scored.sort_by(|a, b| b.1.cmp(&a.1));
         self.search.results = scored.into_iter().map(|(i, _)| i).collect();
-        self.search.state.select(if self.search.results.is_empty() { None } else { Some(0) });
+        self.search.state.select(if self.search.results.is_empty() {
+            None
+        } else {
+            Some(0)
+        });
     }
 
     // ---- formulário ----------------------------------------------------
@@ -466,7 +509,10 @@ impl App {
     fn open_new_form(&mut self) {
         // Sugere a pasta do host selecionado: quem está navegando num grupo
         // provavelmente quer adicionar nele.
-        let folder = self.selected_host().map(|h| self.config.folder_of(&h.source_file)).unwrap_or_default();
+        let folder = self
+            .selected_host()
+            .map(|h| self.config.folder_of(&h.source_file))
+            .unwrap_or_default();
         self.form = HostForm::new_in_folder(folder);
         self.form_target = FormTarget::New;
         self.form_error = None;
@@ -474,7 +520,9 @@ impl App {
     }
 
     fn open_edit_form(&mut self) {
-        let Some(host) = self.selected_host() else { return };
+        let Some(host) = self.selected_host() else {
+            return;
+        };
         // Montamos o formulário numa variável antes de atribuir: `host` é um
         // empréstimo de `self`, e atribuir `self.form` direto enquanto `host`
         // ainda vai ser usado (na linha seguinte) seria alterar `self`
@@ -537,9 +585,13 @@ impl App {
         for name in &spec.names {
             if let Some(other) = self.config.find_host(name) {
                 // Na edição, o próprio host não conta como duplicado.
-                let is_self = editing.is_some_and(|l| l.file == other.source_file && l.lines == other.lines);
+                let is_self =
+                    editing.is_some_and(|l| l.file == other.source_file && l.lines == other.lines);
                 if !is_self {
-                    return Err(format!("já existe um host '{name}' em {}", other.source_file.display()));
+                    return Err(format!(
+                        "já existe um host '{name}' em {}",
+                        other.source_file.display()
+                    ));
                 }
             }
         }
@@ -557,7 +609,13 @@ impl App {
         let (change, title) = match editing {
             None => {
                 let file = folder_file()?;
-                (Change::Add { file, block: render_new(&spec) }, "Adicionar host")
+                (
+                    Change::Add {
+                        file,
+                        block: render_new(&spec),
+                    },
+                    "Adicionar host",
+                )
             }
             Some(loc) => {
                 // `map_err` converte o `anyhow::Error` em `String`, o tipo de
@@ -573,9 +631,22 @@ impl App {
                     folder_file()?
                 };
                 if canonical(&to) == canonical(&loc.file) {
-                    (Change::Replace { host: loc.clone(), block }, "Salvar alterações")
+                    (
+                        Change::Replace {
+                            host: loc.clone(),
+                            block,
+                        },
+                        "Salvar alterações",
+                    )
                 } else {
-                    (Change::Move { host: loc.clone(), to, block }, "Mover host")
+                    (
+                        Change::Move {
+                            host: loc.clone(),
+                            to,
+                            block,
+                        },
+                        "Mover host",
+                    )
                 }
             }
         };
@@ -592,7 +663,9 @@ impl App {
     }
 
     fn ask_delete(&mut self) {
-        let Some(host) = self.selected_host() else { return };
+        let Some(host) = self.selected_host() else {
+            return;
+        };
         // Anotação de tipo (`: HostLocation`) para que o `.into()` saiba o
         // destino da conversão.
         let loc: HostLocation = host.into();
@@ -620,7 +693,9 @@ impl App {
                 }
             }
             KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('s') => {
-                let Some(pending) = self.pending.take() else { return };
+                let Some(pending) = self.pending.take() else {
+                    return;
+                };
                 self.screen = Screen::List;
                 if let Err(e) = self.config.apply(&pending.change) {
                     self.error(format!("{e:#}"));
@@ -673,7 +748,16 @@ mod tests {
     fn empty_config_navigation_does_not_panic() {
         let dir = TempDir::new().unwrap();
         let mut app = App::new(SshConfig::load(dir.path()).unwrap());
-        for code in [KeyCode::Down, KeyCode::Up, KeyCode::PageDown, KeyCode::End, KeyCode::Enter, KeyCode::Char('e'), KeyCode::Char('d'), KeyCode::Char('p')] {
+        for code in [
+            KeyCode::Down,
+            KeyCode::Up,
+            KeyCode::PageDown,
+            KeyCode::End,
+            KeyCode::Enter,
+            KeyCode::Char('e'),
+            KeyCode::Char('d'),
+            KeyCode::Char('p'),
+        ] {
             press(&mut app, code);
         }
         assert_eq!(app.screen, Screen::List);
@@ -697,7 +781,9 @@ mod tests {
 
     #[test]
     fn search_matches_hostname_and_selects_highlighted() {
-        let (_dir, mut app) = app_with("Host alpha\n  HostName 10.0.0.1\nHost beta\n  HostName db.example.com\nHost gamma\n");
+        let (_dir, mut app) = app_with(
+            "Host alpha\n  HostName 10.0.0.1\nHost beta\n  HostName db.example.com\nHost gamma\n",
+        );
         press(&mut app, KeyCode::Char('/'));
         assert_eq!(app.search.results.len(), 3, "busca vazia lista tudo");
         type_text(&mut app, "example");
@@ -727,7 +813,11 @@ mod tests {
         assert_eq!(app.screen, Screen::Confirm);
         press(&mut app, KeyCode::Enter);
         // Mensagem do `assert!` com `{:?}`: se falhar, mostra o erro do popup.
-        assert!(app.popup.is_none(), "{:?}", app.popup.as_ref().map(|p| &p.message));
+        assert!(
+            app.popup.is_none(),
+            "{:?}",
+            app.popup.as_ref().map(|p| &p.message)
+        );
         assert_eq!(
             fs::read_to_string(dir.path().join("config")).unwrap(),
             "Host web\n  HostName new\n  ForwardAgent yes\n"
@@ -770,7 +860,10 @@ mod tests {
         assert_eq!(app.config.hosts().count(), 3);
         press(&mut app, KeyCode::Char('d'));
         press(&mut app, KeyCode::Char('y'));
-        assert_eq!(fs::read_to_string(dir.path().join("config")).unwrap(), "Host a\nHost c\n");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config")).unwrap(),
+            "Host a\nHost c\n"
+        );
         assert_eq!(selected(&app), "c");
     }
 

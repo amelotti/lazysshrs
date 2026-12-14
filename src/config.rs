@@ -34,7 +34,9 @@ pub struct AppConfig {
 /// de `String` seria vazio e queremos `~/.ssh`.
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { workdir: "~/.ssh".to_string() }
+        Self {
+            workdir: "~/.ssh".to_string(),
+        }
     }
 }
 
@@ -43,7 +45,8 @@ impl AppConfig {
     pub fn load() -> Result<Self> {
         let path = Self::path()?;
         if path.exists() {
-            let content = fs::read_to_string(&path).with_context(|| format!("lendo {}", path.display()))?;
+            let content =
+                fs::read_to_string(&path).with_context(|| format!("lendo {}", path.display()))?;
             // `toml::from_str` é genérico: descobre que deve gerar um
             // `AppConfig` pelo tipo de retorno da função (`Result<Self>`).
             toml::from_str(&content).with_context(|| format!("interpretando {}", path.display()))
@@ -62,7 +65,8 @@ impl AppConfig {
         // O `?` em `toml::to_string_pretty(self)?` converte o erro do toml em
         // `anyhow::Error` automaticamente, porque o anyhow implementa `From`
         // para qualquer tipo de erro padrão.
-        fs::write(&path, toml::to_string_pretty(self)?).with_context(|| format!("gravando {}", path.display()))
+        fs::write(&path, toml::to_string_pretty(self)?)
+            .with_context(|| format!("gravando {}", path.display()))
     }
 
     /// Caminho do arquivo de configuração.

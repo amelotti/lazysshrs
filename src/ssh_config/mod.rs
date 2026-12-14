@@ -29,8 +29,8 @@ use anyhow::Result;
 // definidos aqui mesmo: `crate::ssh_config::Change` em vez de
 // `crate::ssh_config::edit::Change`. Isso esconde a organização interna e
 // deixa a API pública mais simples.
-pub use parser::split_args;
 pub use edit::{read_block, render_edit, render_new, Change, HostLocation, HostSpec};
+pub use parser::split_args;
 
 /// Uma diretiva `Chave Valor` dentro de um bloco `Host`, na ordem do arquivo.
 ///
@@ -172,7 +172,9 @@ impl SshHost {
 #[derive(Debug, Clone)]
 pub enum Entry {
     /// Cabeçalho de grupo: hosts seguintes vêm deste arquivo.
-    Group { label: String },
+    Group {
+        label: String,
+    },
     Host(SshHost),
 }
 

@@ -55,7 +55,10 @@ fn tcp_check(hostname: &str, port: u16) -> String {
             // `Ok(_)`: conectou. A conexão é fechada sozinha quando o
             // `TcpStream` é descartado (fim do escopo), sem `close()` manual.
             Ok(_) => {
-                return format!("{hostname} ({addr}) respondeu na porta {port} em {} ms", start.elapsed().as_millis())
+                return format!(
+                    "{hostname} ({addr}) respondeu na porta {port} em {} ms",
+                    start.elapsed().as_millis()
+                )
             }
             Err(e) => last_err = Some(e),
         }

@@ -95,7 +95,10 @@ fn status_bar(f: &mut Frame, area: Rect, hints: &[(&str, &str)]) {
 fn host_label(host: &SshHost) -> Line<'_> {
     let mut spans = vec![Span::raw(host.name())];
     if !host.aliases().is_empty() {
-        spans.push(Span::styled(format!(" ({})", host.aliases().join(", ")), DIM));
+        spans.push(Span::styled(
+            format!(" ({})", host.aliases().join(", ")),
+            DIM,
+        ));
     }
     Line::from(spans)
 }
@@ -108,9 +111,11 @@ fn render_list(f: &mut Frame, app: &mut App) {
     // `.areas(...)` devolve um array de tamanho fixo, que desestruturamos
     // direto em `[main, status]`. Se o número de nomes não bater com o de
     // restrições, o código não compila.
-    let [main, status] = Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
+    let [main, status] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
     // A mesma ideia na horizontal, com porcentagens.
-    let [left, right] = Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(main);
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(main);
 
     // Uma `ListItem` por entrada. O índice de cada item na lista é o mesmo da
     // entrada em `app.config.entries`, e é isso que o `list_state` guarda.
@@ -126,13 +131,19 @@ fn render_list(f: &mut Frame, app: &mut App) {
     let count = app.config.hosts().count();
     let title = format!(" Hosts ({count}) · {} ", app.workdir().display());
     let list = if items.is_empty() {
-        List::new([ListItem::new(Line::styled("Nenhum host. Pressione 'a' para adicionar.", DIM))])
+        List::new([ListItem::new(Line::styled(
+            "Nenhum host. Pressione 'a' para adicionar.",
+            DIM,
+        ))])
     } else {
         List::new(items)
     };
     // Padrão *builder*: cada método consome o widget e devolve uma versão
     // configurada. `Block::bordered()` é a moldura com título.
-    let list = list.block(Block::bordered().title(title)).highlight_style(HIGHLIGHT).highlight_symbol("› ");
+    let list = list
+        .block(Block::bordered().title(title))
+        .highlight_style(HIGHLIGHT)
+        .highlight_symbol("› ");
     // `render_stateful_widget` em vez de `render_widget`: a lista precisa de
     // um estado externo (`ListState`) com a seleção e a rolagem. O ratatui
     // *atualiza* esse estado durante o desenho (ajusta a rolagem para manter
@@ -144,7 +155,17 @@ fn render_list(f: &mut Frame, app: &mut App) {
     status_bar(
         f,
         status,
-        &[("Enter", "conectar"), ("/", "buscar"), ("a", "adicionar"), ("e", "editar"), ("d", "excluir"), ("p", "ping"), ("r", "recarregar"), ("?", "ajuda"), ("q", "sair")],
+        &[
+            ("Enter", "conectar"),
+            ("/", "buscar"),
+            ("a", "adicionar"),
+            ("e", "editar"),
+            ("d", "excluir"),
+            ("p", "ping"),
+            ("r", "recarregar"),
+            ("?", "ajuda"),
+            ("q", "sair"),
+        ],
     );
 }
 
@@ -155,39 +176,66 @@ fn render_list(f: &mut Frame, app: &mut App) {
 fn render_details(f: &mut Frame, area: Rect, host: Option<&SshHost>) {
     let block = Block::bordered().title(" Detalhes ");
     let Some(host) = host else {
-        f.render_widget(Paragraph::new(Line::styled("Nenhum host selecionado", DIM)).block(block), area);
+        f.render_widget(
+            Paragraph::new(Line::styled("Nenhum host selecionado", DIM)).block(block),
+            area,
+        );
         return;
     };
     // Closure auxiliar que monta "chave: valor" com a chave colorida. Ela
     // recebe `String` (com posse) para que a `Line` resultante não dependa de
     // referências temporárias.
-    let field = |k: String, v: String| Line::from(vec![Span::styled(format!("{k}: "), KEY), Span::raw(v)]);
+    let field =
+        |k: String, v: String| Line::from(vec![Span::styled(format!("{k}: "), KEY), Span::raw(v)]);
     let mut lines = vec![field("Host".into(), host.name().into())];
     if !host.aliases().is_empty() {
         lines.push(field("Aliases".into(), host.aliases().join(", ")));
     }
     // Todas as diretivas, na ordem do arquivo.
-    lines.extend(host.directives.iter().map(|d| field(d.key.clone(), d.value.clone())));
+    lines.extend(
+        host.directives
+            .iter()
+            .map(|d| field(d.key.clone(), d.value.clone())),
+    );
     lines.push(Line::raw(""));
     // Linhas são guardadas a partir de 0; editores mostram a partir de 1.
-    lines.push(Line::styled(format!("{}:{}", host.source_file.display(), host.lines.start + 1), DIM));
+    lines.push(Line::styled(
+        format!("{}:{}", host.source_file.display(), host.lines.start + 1),
+        DIM,
+    ));
     // `Wrap { trim: false }` quebra linhas longas sem remover os espaços.
-    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 /// Tela de busca: campo de texto, resultados e detalhes.
 fn render_search(f: &mut Frame, app: &mut App) {
-    let [bar, main, status] =
-        Layout::vertical([Constraint::Length(3), Constraint::Min(0), Constraint::Length(1)]).areas(f.area());
-    let [left, right] = Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(main);
+    let [bar, main, status] = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Min(0),
+        Constraint::Length(1),
+    ])
+    .areas(f.area());
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)]).areas(main);
 
-    let input = Paragraph::new(Line::from(vec![Span::styled("/ ", KEY), Span::raw(&app.search.query)]))
-        .block(Block::bordered().title(" Busca fuzzy "));
+    let input = Paragraph::new(Line::from(vec![
+        Span::styled("/ ", KEY),
+        Span::raw(&app.search.query),
+    ]))
+    .block(Block::bordered().title(" Busca fuzzy "));
     f.render_widget(input, bar);
     // Posiciona o cursor piscante no fim do texto digitado. Coordenadas:
     // `bar.x + 3` pula a borda (1) e o "/ " (2); `bar.y + 1` pula a borda de
     // cima. `as u16` porque as coordenadas do terminal são `u16`.
-    f.set_cursor_position((bar.x + 3 + app.search.query.chars().count() as u16, bar.y + 1));
+    f.set_cursor_position((
+        bar.x + 3 + app.search.query.chars().count() as u16,
+        bar.y + 1,
+    ));
 
     // Resultados: os índices guardados na busca, convertidos em hosts.
     let items: Vec<ListItem> = app
@@ -203,13 +251,24 @@ fn render_search(f: &mut Frame, app: &mut App) {
     } else {
         List::new(items)
     };
-    let list = list.block(Block::bordered().title(title)).highlight_style(HIGHLIGHT).highlight_symbol("› ");
+    let list = list
+        .block(Block::bordered().title(title))
+        .highlight_style(HIGHLIGHT)
+        .highlight_symbol("› ");
     // A busca tem seu próprio `ListState`, porque os índices aqui são
     // posições na lista de *resultados*, não nas entradas da config.
     f.render_stateful_widget(list, left, &mut app.search.state);
 
     render_details(f, right, app.search_selected_host());
-    status_bar(f, status, &[("↑↓", "navegar"), ("Enter", "selecionar"), ("Esc", "cancelar")]);
+    status_bar(
+        f,
+        status,
+        &[
+            ("↑↓", "navegar"),
+            ("Enter", "selecionar"),
+            ("Esc", "cancelar"),
+        ],
+    );
 }
 
 /// Retângulo centralizado, limitado ao tamanho da área.
@@ -248,7 +307,11 @@ fn render_form(f: &mut Frame, app: &App) {
         .enumerate()
         .map(|(i, (field, value))| {
             let current = i == app.form.current;
-            let label_style = if current { KEY.add_modifier(Modifier::BOLD) } else { Style::new() };
+            let label_style = if current {
+                KEY.add_modifier(Modifier::BOLD)
+            } else {
+                Style::new()
+            };
             let mut spans = vec![
                 // `{:<label_width$}`: alinha à esquerda, preenchendo com
                 // espaços até `label_width` caracteres. O `$` indica que a
@@ -267,9 +330,15 @@ fn render_form(f: &mut Frame, app: &App) {
         Some(err) => lines.push(Line::styled(err.as_str(), Style::new().fg(Color::Red))),
         None => lines.push(Line::raw("")),
     }
-    lines.push(Line::styled("Tab/↑↓ campos · Ctrl+U limpa campo · Enter revisar · Esc cancelar", DIM));
+    lines.push(Line::styled(
+        "Tab/↑↓ campos · Ctrl+U limpa campo · Enter revisar · Esc cancelar",
+        DIM,
+    ));
 
-    f.render_widget(Paragraph::new(lines).block(Block::bordered().title(title)), area);
+    f.render_widget(
+        Paragraph::new(lines).block(Block::bordered().title(title)),
+        area,
+    );
     // Cursor no fim do campo atual: borda (1) + rótulo + texto digitado.
     // `chars().count()` conta caracteres, não bytes: "ã" ocupa 2 bytes em
     // UTF-8, mas uma célula na tela. (Caracteres largos, como emojis e
@@ -288,26 +357,47 @@ fn render_form(f: &mut Frame, app: &App) {
 fn render_confirm(f: &mut Frame, app: &App) {
     let Some(pending) = &app.pending else { return };
     let removing = matches!(pending.change, Change::Remove { .. });
-    let mut lines = vec![
-        Line::from(vec![Span::styled("Arquivo: ", KEY), Span::raw(pending.change.target().display().to_string())]),
-    ];
+    let mut lines = vec![Line::from(vec![
+        Span::styled("Arquivo: ", KEY),
+        Span::raw(pending.change.target().display().to_string()),
+    ])];
     if let Change::Move { host, .. } = &pending.change {
-        lines.push(Line::from(vec![Span::styled("Sai de:  ", KEY), Span::raw(host.file.display().to_string())]));
+        lines.push(Line::from(vec![
+            Span::styled("Sai de:  ", KEY),
+            Span::raw(host.file.display().to_string()),
+        ]));
     }
     lines.push(Line::raw(""));
     // Verde para o que será gravado; vermelho riscado para o que será apagado.
-    let style = if removing { Style::new().fg(Color::Red).crossed_out() } else { Style::new().fg(Color::Green) };
-    lines.extend(pending.preview.iter().map(|l| Line::styled(l.as_str(), style)));
+    let style = if removing {
+        Style::new().fg(Color::Red).crossed_out()
+    } else {
+        Style::new().fg(Color::Green)
+    };
+    lines.extend(
+        pending
+            .preview
+            .iter()
+            .map(|l| Line::styled(l.as_str(), style)),
+    );
     lines.push(Line::raw(""));
     let action = if removing { "excluir" } else { "gravar" };
-    lines.push(Line::styled(format!("Enter/y {action} · Esc/n voltar"), DIM));
+    lines.push(Line::styled(
+        format!("Enter/y {action} · Esc/n voltar"),
+        DIM,
+    ));
 
     // A altura acompanha o conteúdo (+2 das bordas), com um mínimo de 7.
     let height = (lines.len() as u16 + 2).max(7);
     let area = centered(f.area(), 90, height);
     f.render_widget(Clear, area);
     let block = Block::bordered().title(format!(" {} ", pending.title));
-    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 /// Popup de mensagem (erros, resultado do ping, ajuda).
@@ -318,12 +408,22 @@ fn render_popup(f: &mut Frame, title: &str, message: &str) {
     let inner = width.saturating_sub(2).max(1) as usize;
     // Estimativa de quantas linhas o texto ocupa depois da quebra automática:
     // para cada linha, o arredondamento para cima de comprimento / largura.
-    let text_lines: usize = message.lines().map(|l| l.chars().count().max(1).div_ceil(inner)).sum();
+    let text_lines: usize = message
+        .lines()
+        .map(|l| l.chars().count().max(1).div_ceil(inner))
+        .sum();
     let area = centered(f.area(), width, text_lines as u16 + 4);
     f.render_widget(Clear, area);
     let mut lines: Vec<Line> = message.lines().map(Line::raw).collect();
     lines.push(Line::raw(""));
     lines.push(Line::styled("Enter/Esc fechar", DIM).centered());
-    let block = Block::default().borders(Borders::ALL).title(format!(" {title} "));
-    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(format!(" {title} "));
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
 }

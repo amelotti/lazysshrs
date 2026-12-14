@@ -43,7 +43,11 @@ impl From<&SshHost> for HostLocation {
     fn from(host: &SshHost) -> Self {
         // `.clone()` porque temos só uma referência ao host: para guardar os
         // dados em uma struct nova (com posse), precisamos de cópias.
-        Self { file: host.source_file.clone(), lines: host.lines.clone(), names: host.names.clone() }
+        Self {
+            file: host.source_file.clone(),
+            lines: host.lines.clone(),
+            names: host.names.clone(),
+        }
     }
 }
 
@@ -62,10 +66,22 @@ pub struct HostSpec {
 /// garante (em tempo de compilação) que todas são tratadas.
 #[derive(Debug, Clone)]
 pub enum Change {
-    Add { file: PathBuf, block: Vec<String> },
-    Replace { host: HostLocation, block: Vec<String> },
-    Move { host: HostLocation, to: PathBuf, block: Vec<String> },
-    Remove { host: HostLocation },
+    Add {
+        file: PathBuf,
+        block: Vec<String>,
+    },
+    Replace {
+        host: HostLocation,
+        block: Vec<String>,
+    },
+    Move {
+        host: HostLocation,
+        to: PathBuf,
+        block: Vec<String>,
+    },
+    Remove {
+        host: HostLocation,
+    },
 }
 
 impl Change {
@@ -83,7 +99,9 @@ impl Change {
     /// Linhas que serão gravadas (vazio para remoção).
     pub fn block(&self) -> &[String] {
         match self {
-            Change::Add { block, .. } | Change::Replace { block, .. } | Change::Move { block, .. } => block,
+            Change::Add { block, .. }
+            | Change::Replace { block, .. }
+            | Change::Move { block, .. } => block,
             // `&[]` é uma fatia vazia. Como não aponta para dado nenhum, ela
             // vale por qualquer lifetime.
             Change::Remove { .. } => &[],
@@ -160,7 +178,10 @@ pub fn render_edit(original: &[String], spec: &HostSpec) -> Vec<String> {
         // Aqui procuramos se a chave da linha é uma das controladas e, se for,
         // devolvemos a chave como escrita no arquivo junto com o campo.
         let managed = split_line(line).and_then(|(key, _)| {
-            spec.fields.iter().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|f| (key, f))
+            spec.fields
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|f| (key, f))
         });
         match managed {
             None => out.push(line.clone()),
@@ -255,7 +276,9 @@ fn remove_block(host: &HostLocation) -> Result<()> {
     // removidos como iterador, mas aqui não precisamos deles.
     lines.drain(host.lines.clone());
     // Não deixa duas linhas vazias juntas (nem uma no início ou no fim).
-    while is_blank(lines.get(start)) && (start == 0 || is_blank(lines.get(start - 1)) || start + 1 >= lines.len()) {
+    while is_blank(lines.get(start))
+        && (start == 0 || is_blank(lines.get(start - 1)) || start + 1 >= lines.len())
+    {
         lines.remove(start);
     }
     while is_blank(lines.last()) {
@@ -353,7 +376,10 @@ mod tests {
         HostSpec {
             names: names.iter().map(|s| s.to_string()).collect(),
             // `*k` copia o `&'static str` de dentro da referência (`&&str`).
-            fields: fields.iter().map(|(k, v)| (*k, v.iter().map(|s| s.to_string()).collect())).collect(),
+            fields: fields
+                .iter()
+                .map(|(k, v)| (*k, v.iter().map(|s| s.to_string()).collect()))
+                .collect(),
         }
     }
 
@@ -371,7 +397,15 @@ mod tests {
         let original = read_block(&host).unwrap();
         let block = render_edit(
             &original,
-            &spec(&["web", "w2"], &[("HostName", &["new"]), ("User", &[]), ("LocalForward", &["3 c:3"]), ("Port", &["2222"])]),
+            &spec(
+                &["web", "w2"],
+                &[
+                    ("HostName", &["new"]),
+                    ("User", &[]),
+                    ("LocalForward", &["3 c:3"]),
+                    ("Port", &["2222"]),
+                ],
+            ),
         );
         config.apply(&Change::Replace { host, block }).unwrap();
         // ProxyJump (não controlado aqui) ficou; User (vazio) saiu; os dois
@@ -386,22 +420,38 @@ mod tests {
     fn remove_keeps_includes_and_neighbour_comments() {
         // Regressão: a versão antiga apagava tudo até o próximo `Host`,
         // inclusive o `Include extra`.
-        let (dir, config) = setup("Host a\n  User x\n\n# b\nHost b\n  User y\n\nInclude extra\nHost c\n");
-        config.apply(&Change::Remove { host: location(&config, "b") }).unwrap();
-        assert_eq!(read(&dir.path().join("config")), "Host a\n  User x\n\n# b\n\nInclude extra\nHost c\n");
+        let (dir, config) =
+            setup("Host a\n  User x\n\n# b\nHost b\n  User y\n\nInclude extra\nHost c\n");
+        config
+            .apply(&Change::Remove {
+                host: location(&config, "b"),
+            })
+            .unwrap();
+        assert_eq!(
+            read(&dir.path().join("config")),
+            "Host a\n  User x\n\n# b\n\nInclude extra\nHost c\n"
+        );
     }
 
     #[test]
     fn remove_last_host_trims_trailing_blank_lines() {
         let (dir, config) = setup("Host a\n\nHost b\n  User y\n");
-        config.apply(&Change::Remove { host: location(&config, "b") }).unwrap();
+        config
+            .apply(&Change::Remove {
+                host: location(&config, "b"),
+            })
+            .unwrap();
         assert_eq!(read(&dir.path().join("config")), "Host a\n");
     }
 
     #[test]
     fn remove_is_case_insensitive_and_matches_exact_names() {
         let (dir, config) = setup("host web-2\n  User a\nHOST web\n  User b\n");
-        config.apply(&Change::Remove { host: location(&config, "web") }).unwrap();
+        config
+            .apply(&Change::Remove {
+                host: location(&config, "web"),
+            })
+            .unwrap();
         assert_eq!(read(&dir.path().join("config")), "host web-2\n  User a\n");
     }
 
@@ -410,18 +460,34 @@ mod tests {
         let (dir, config) = setup("Host a\n");
         let file = config.file_for_folder("work");
         let block = render_new(&spec(&["n"], &[("HostName", &["1.2.3.4"]), ("User", &[])]));
-        config.apply(&Change::Add { file: file.clone(), block }).unwrap();
+        config
+            .apply(&Change::Add {
+                file: file.clone(),
+                block,
+            })
+            .unwrap();
         let include = format!("Include {}", canonical(&file).display());
-        assert_eq!(read(&dir.path().join("config")), format!("{include}\n\nHost a\n"));
+        assert_eq!(
+            read(&dir.path().join("config")),
+            format!("{include}\n\nHost a\n")
+        );
         assert_eq!(read(&file), "Host n\n    HostName 1.2.3.4\n");
 
         // Recarrega (agora `work/config` está em `config.files`) e adiciona
         // outro host no mesmo arquivo: o Include não pode ser duplicado.
         let config = SshConfig::load(dir.path()).unwrap();
         let block = render_new(&spec(&["m"], &[]));
-        config.apply(&Change::Add { file: file.clone(), block }).unwrap();
+        config
+            .apply(&Change::Add {
+                file: file.clone(),
+                block,
+            })
+            .unwrap();
         assert_eq!(read(&file), "Host n\n    HostName 1.2.3.4\n\nHost m\n");
-        assert_eq!(read(&dir.path().join("config")).matches("Include").count(), 1);
+        assert_eq!(
+            read(&dir.path().join("config")).matches("Include").count(),
+            1
+        );
     }
 
     #[test]
@@ -429,7 +495,12 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let config = SshConfig::load(dir.path()).unwrap();
         let file = config.file_for_folder("");
-        config.apply(&Change::Add { file, block: render_new(&spec(&["x"], &[])) }).unwrap();
+        config
+            .apply(&Change::Add {
+                file,
+                block: render_new(&spec(&["x"], &[])),
+            })
+            .unwrap();
         assert_eq!(read(&dir.path().join("config")), "Host x\n");
     }
 
@@ -439,7 +510,13 @@ mod tests {
         let host = location(&config, "a");
         let block = read_block(&host).unwrap();
         let to = config.file_for_folder("other");
-        config.apply(&Change::Move { host, to: to.clone(), block }).unwrap();
+        config
+            .apply(&Change::Move {
+                host,
+                to: to.clone(),
+                block,
+            })
+            .unwrap();
         assert_eq!(read(&to), "Host a\n  User x\n");
         assert!(read(&dir.path().join("config")).ends_with("\nHost b\n"));
         assert!(!read(&dir.path().join("config")).contains("Host a"));

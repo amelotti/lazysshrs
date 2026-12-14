@@ -66,14 +66,20 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
         //    ping só apareceria depois dela.
         //
         // Com ping em andamento, acorda periodicamente para mostrar o resultado.
-        let timeout = if app.ping_running() { Duration::from_millis(100) } else { Duration::from_secs(1) };
+        let timeout = if app.ping_running() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
         if !event::poll(timeout)? {
             continue;
         }
         // Eventos podem ser teclas, mouse, redimensionamento, colar texto...
         // Só nos interessam as teclas. Num redimensionamento caímos no
         // `continue`, e o próximo `draw` já usa o tamanho novo.
-        let Event::Key(key) = event::read()? else { continue };
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
         // No Windows, o crossterm envia eventos de "apertar" e de "soltar". Só
         // queremos o de apertar; senão cada tecla contaria duas vezes.
         if key.kind != KeyEventKind::Press {
