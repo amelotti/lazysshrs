@@ -30,8 +30,10 @@
 // com submódulos). Sem esta declaração o arquivo simplesmente não é compilado:
 // em Rust, a árvore de módulos é explícita, não deduzida dos arquivos.
 mod app;
+mod backup;
 mod config;
 mod connectivity;
+mod editor;
 mod form;
 mod ssh_config;
 mod tui;
@@ -61,7 +63,11 @@ fn main() -> anyhow::Result<()> {
 
     // `let mut`: variáveis em Rust são imutáveis por padrão. Precisamos de
     // `mut` porque `tui::run` vai modificar o estado do app.
-    let mut app = App::new(ssh_config);
+    //
+    // `with_backups` segue o padrão *builder*: recebe o `App` (por valor),
+    // configura e o devolve. Os testes criam o `App` sem chamar este método
+    // e, portanto, sem backups num diretório real.
+    let mut app = App::new(ssh_config).with_backups(app_config.backups());
 
     // A última expressão de um bloco, sem `;`, é o valor de retorno. Aqui o
     // `Result` de `tui::run` vira o resultado de `main`.

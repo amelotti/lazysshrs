@@ -1,4 +1,5 @@
-//! Terminal: inicialização, loop de eventos e suspensão para o ssh.
+//! Terminal: inicialização, loop de eventos e suspensão para programas
+//! externos (ssh e editor).
 //!
 //! ## Modos do terminal
 //!
@@ -33,7 +34,7 @@ use ratatui::crossterm::terminal::{enable_raw_mode, EnterAlternateScreen};
 use ratatui::DefaultTerminal;
 
 use crate::app::{Action, App};
-use crate::{connectivity, ui};
+use crate::{connectivity, editor, ui};
 
 /// Liga a TUI, roda o loop e restaura o terminal ao sair.
 pub fn run(app: &mut App) -> Result<()> {
@@ -90,37 +91,62 @@ fn event_loop(terminal: &mut DefaultTerminal, app: &mut App) -> Result<()> {
             Action::None => {}
             Action::Quit => return Ok(()),
             Action::Connect(host) => run_ssh(terminal, &host)?,
+            Action::OpenEditor { file, line } => {
+                let result = suspended(terminal, || editor::open(&file, line))?;
+                app.editor_finished(result);
+            }
         }
     }
 }
 
-/// Sai da TUI, entrega o terminal ao ssh e volta depois que ele termina.
-fn run_ssh(terminal: &mut DefaultTerminal, host: &str) -> Result<()> {
-    // Desliga o raw mode e volta para a tela normal. O ssh precisa do
-    // terminal em modo normal (ele mesmo liga o raw mode da sessão remota).
+/// Suspende a TUI, executa `run` com o terminal em modo normal e volta.
+///
+/// Serve para qualquer programa que precise do terminal inteiro (ssh,
+/// editor...). É uma função **genérica**:
+///
+/// - `<T>`: o tipo que `run` devolve. Pode ser qualquer um; a função só o
+///   repassa. Para o editor, `T` é `Result<(), String>`.
+/// - `impl FnOnce() -> T`: "qualquer closure que possa ser chamada uma vez e
+///   devolva `T`". `FnOnce` é o mais permissivo dos traits de closure: aceita
+///   inclusive closures que consomem o que capturaram.
+///
+/// O retorno é `Result<T>`: o `Ok` carrega o valor de `run`, e o `Err` indica
+/// falha ao mexer no próprio terminal.
+fn suspended<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> Result<T> {
+    // Desliga o raw mode e volta para a tela normal. O programa externo
+    // precisa do terminal em modo normal (o ssh e o vim ligam o próprio raw
+    // mode quando precisam).
     ratatui::restore();
-    // O ratatui esconde o cursor enquanto desenha; mostramos de volta para o
-    // ssh.
+    // O ratatui esconde o cursor enquanto desenha; mostramos de volta.
     execute!(io::stdout(), Show)?;
 
-    if let Err(msg) = connectivity::connect_ssh(host) {
-        // A mensagem do ssh ficou na tela normal: espera o usuário ler.
-        // `print!` não quebra a linha nem faz flush sozinho; o flush garante
-        // que o texto apareça antes de esperarmos a entrada.
-        print!("\n{msg}\nPressione Enter para voltar ao lazysshrs...");
-        io::stdout().flush()?;
-        // `read_line` em modo canônico espera o Enter. O resultado (e o texto
-        // lido) não interessa, por isso `let _` e uma `String` descartável.
-        let _ = io::stdin().lock().read_line(&mut String::new());
-    }
+    let output = run();
 
     // Volta para a TUI. Não chamamos `ratatui::init()` de novo porque ele
-    // instalaria outro panic hook a cada conexão.
+    // instalaria outro panic hook a cada suspensão.
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen)?;
     // `clear` força um redesenho completo no próximo `draw`. Sem ele, o
     // ratatui acharia que a tela ainda mostra o quadro anterior e só enviaria
-    // as diferenças, deixando restos da sessão ssh.
+    // as diferenças, deixando restos do programa externo.
     terminal.clear()?;
-    Ok(())
+    Ok(output)
+}
+
+/// Entrega o terminal ao ssh e volta depois que ele termina.
+fn run_ssh(terminal: &mut DefaultTerminal, host: &str) -> Result<()> {
+    suspended(terminal, || {
+        if let Err(msg) = connectivity::connect_ssh(host) {
+            // A mensagem do ssh ficou na tela normal: espera o usuário ler.
+            // `print!` não quebra a linha nem faz flush sozinho; o flush
+            // garante que o texto apareça antes de esperarmos a entrada.
+            // Erros aqui são ignorados (`let _`): na pior das hipóteses, a
+            // mensagem não aparece, e não vale abortar por isso.
+            print!("\n{msg}\nPressione Enter para voltar ao lazysshrs...");
+            let _ = io::stdout().flush();
+            // `read_line` em modo canônico espera o Enter. O texto lido não
+            // interessa, por isso a `String` descartável.
+            let _ = io::stdin().lock().read_line(&mut String::new());
+        }
+    })
 }

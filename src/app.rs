@@ -12,7 +12,7 @@
 //! sabe nada de terminal e pode ser testado com teclas simuladas (veja os
 //! testes no fim do arquivo).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use fuzzy_matcher::skim::SkimMatcherV2;
@@ -24,6 +24,7 @@ use fuzzy_matcher::FuzzyMatcher;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
+use crate::backup::Backups;
 use crate::connectivity;
 use crate::form::{HostForm, FIELDS};
 use crate::ssh_config::{
@@ -54,6 +55,13 @@ pub enum Action {
     None,
     Quit,
     Connect(String),
+    /// Abrir `file` no editor externo, na linha `line` (contada a partir de 1).
+    /// Variante com campos nomeados: mais legível que `OpenEditor(PathBuf, usize)`
+    /// quando os dois valores poderiam ser confundidos.
+    OpenEditor {
+        file: PathBuf,
+        line: usize,
+    },
 }
 
 /// O formulário está criando um host novo ou editando um existente?
@@ -112,6 +120,8 @@ pub struct App {
     /// Campo privado (sem `pub`): só o próprio `App` mexe nele.
     ping: Option<Receiver<String>>,
     matcher: SkimMatcherV2,
+    /// Política de backup. `None` nos testes e quando o usuário desliga.
+    backups: Option<Backups>,
 }
 
 impl App {
@@ -129,6 +139,7 @@ impl App {
             popup: None,
             ping: None,
             matcher: SkimMatcherV2::default(),
+            backups: None,
         };
         // Duas linhas em vez de `app.select_index(app.host_indices().next())`.
         // Na versão de uma linha, o iterador de `host_indices()` mantém `app`
@@ -138,6 +149,17 @@ impl App {
         let first = app.host_indices().next();
         app.select_index(first);
         app
+    }
+
+    /// Liga os backups antes de cada gravação.
+    ///
+    /// Padrão *builder*: `self` por valor (o método consome o `App`) e `Self`
+    /// no retorno (devolve o `App` alterado). Permite encadear na criação:
+    /// `App::new(config).with_backups(...)`. O `mut` em `mut self` só
+    /// diz que o método pode alterar o valor que recebeu.
+    pub fn with_backups(mut self, backups: Option<Backups>) -> Self {
+        self.backups = backups;
+        self
     }
 
     pub fn workdir(&self) -> &PathBuf {
@@ -325,23 +347,71 @@ impl App {
     }
 
     fn show_help(&mut self) {
+        // Um array de `&str` unido com quebras de linha: fica mais legível
+        // que uma string longa cheia de `\n`.
+        let mut message = [
+            "Enter      conectar via ssh",
+            "↑↓ / j k   navegar   PgUp PgDn Home End",
+            "/          busca fuzzy (nome, alias, hostname, user)",
+            "a          adicionar host",
+            "e          editar host (formulário)",
+            "E          abrir o arquivo do host no $EDITOR",
+            "d          excluir host",
+            "p          testar porta TCP",
+            "r          recarregar arquivos",
+            "q          sair",
+        ]
+        .join("\n");
+        // A última linha depende da configuração, então é montada à parte.
+        // `match` sobre `&self.backups` empresta a política em vez de movê-la.
+        let backups = match &self.backups {
+            Some(b) => format!("\n\nBackups em {}", b.dir().display()),
+            None => "\n\nBackups desligados".to_string(),
+        };
+        message.push_str(&backups);
         self.popup = Some(Popup {
             title: "Ajuda".into(),
-            // Um array de `&str` unido com quebras de linha: fica mais legível
-            // que uma string longa cheia de `\n`.
-            message: [
-                "Enter      conectar via ssh",
-                "↑↓ / j k   navegar   PgUp PgDn Home End",
-                "/          busca fuzzy (nome, alias, hostname, user)",
-                "a          adicionar host",
-                "e          editar host",
-                "d          excluir host",
-                "p          testar porta TCP",
-                "r          recarregar arquivos",
-                "q          sair",
-            ]
-            .join("\n"),
+            message,
         });
+    }
+
+    // ---- editor externo ------------------------------------------------
+
+    /// Prepara a abertura do editor: escolhe o arquivo e a linha, faz o
+    /// backup e devolve a `Action` para o `tui.rs` executar.
+    ///
+    /// Sem host selecionado (lista vazia), abre o config principal, o que
+    /// também é um jeito de começar um arquivo do zero.
+    fn open_in_editor(&mut self) -> Action {
+        let (file, line) = match self.selected_host() {
+            // `lines.start` conta a partir de 0; editores, a partir de 1.
+            Some(host) => (host.source_file.clone(), host.lines.start + 1),
+            None => (self.config.main_config_path(), 1),
+        };
+        // Backup antes de entregar o arquivo ao editor: o usuário pode
+        // apagar algo por engano lá também.
+        if let Err(e) = self.backup(&file) {
+            self.error(format!("{e:#}"));
+            return Action::None;
+        }
+        Action::OpenEditor { file, line }
+    }
+
+    /// Faz o backup de um arquivo, se os backups estiverem ligados.
+    fn backup(&self, file: &Path) -> anyhow::Result<()> {
+        if let Some(backups) = &self.backups {
+            backups.save(&self.config.workdir, file)?;
+        }
+        Ok(())
+    }
+
+    /// Chamado pelo `tui.rs` quando o editor fecha: relê os arquivos (o
+    /// usuário pode ter mudado qualquer coisa) e mostra o erro, se houver.
+    pub fn editor_finished(&mut self, result: Result<(), String>) {
+        self.reload(None);
+        if let Err(e) = result {
+            self.error(e);
+        }
     }
 
     // ---- teclas --------------------------------------------------------
@@ -399,6 +469,8 @@ impl App {
             }
             KeyCode::Char('a') => self.open_new_form(),
             KeyCode::Char('e') => self.open_edit_form(),
+            // Com Shift, o crossterm entrega a letra já em maiúscula.
+            KeyCode::Char('E') => return self.open_in_editor(),
             KeyCode::Char('d') => self.ask_delete(),
             KeyCode::Char('p') => self.start_ping(),
             KeyCode::Char('r') => self.reload(None),
@@ -697,7 +769,7 @@ impl App {
                     return;
                 };
                 self.screen = Screen::List;
-                if let Err(e) = self.config.apply(&pending.change) {
+                if let Err(e) = self.config.apply(&pending.change, self.backups.as_ref()) {
                     self.error(format!("{e:#}"));
                 }
                 // Recarrega sempre, mesmo após erro: a tela passa a refletir
@@ -865,6 +937,98 @@ mod tests {
             "Host a\nHost c\n"
         );
         assert_eq!(selected(&app), "c");
+    }
+
+    /// Liga os backups num diretório temporário. Devolve o `TempDir` para
+    /// ele continuar existindo até o fim do teste.
+    fn with_temp_backups(app: App) -> (TempDir, App) {
+        let store = TempDir::new().unwrap();
+        let app = app.with_backups(Some(Backups::new(store.path().to_path_buf(), 5)));
+        (store, app)
+    }
+
+    /// Conta os arquivos de backup guardados para um caminho relativo.
+    fn backup_count(store: &TempDir, rel: &str) -> usize {
+        fs::read_dir(store.path().join(rel))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn saving_backs_up_original_content() {
+        let (dir, app) = app_with("Host a\n  User x\n");
+        let (store, mut app) = with_temp_backups(app);
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('y'));
+        assert_eq!(fs::read_to_string(dir.path().join("config")).unwrap(), "");
+        let saved = fs::read_dir(store.path().join("config"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(saved.path()).unwrap(),
+            "Host a\n  User x\n"
+        );
+    }
+
+    #[test]
+    fn move_backs_up_main_config_once() {
+        // O config principal é gravado duas vezes num Move (remoção e
+        // Include), mas precisa de um backup só, com o conteúdo original.
+        let (_dir, app) = app_with("Host a\nHost b\n");
+        let (store, mut app) = with_temp_backups(app);
+        press(&mut app, KeyCode::Char('e'));
+        app.form.values[FOLDER] = "novo".into();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        assert!(
+            app.popup.is_none(),
+            "{:?}",
+            app.popup.as_ref().map(|p| &p.message)
+        );
+        assert_eq!(backup_count(&store, "config"), 1);
+        // O destino não existia antes: não há o que guardar.
+        assert_eq!(backup_count(&store, "novo/config"), 0);
+    }
+
+    #[test]
+    fn conflict_writes_nothing_not_even_backup() {
+        let (dir, app) = app_with("Host a\nHost b\n");
+        let (store, mut app) = with_temp_backups(app);
+        press(&mut app, KeyCode::Char('d'));
+        // O arquivo muda por fora entre a revisão e a confirmação.
+        fs::write(dir.path().join("config"), "Host x\n").unwrap();
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.popup.is_some(), "o conflito precisa aparecer");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("config")).unwrap(),
+            "Host x\n"
+        );
+        assert_eq!(backup_count(&store, "config"), 0);
+    }
+
+    #[test]
+    fn shift_e_opens_editor_at_host_line_after_backup() {
+        let (dir, app) = app_with("# topo\n\nHost a\nHost b\n");
+        let (store, mut app) = with_temp_backups(app);
+        press(&mut app, KeyCode::Down);
+        let action = press(&mut app, KeyCode::Char('E'));
+        let Action::OpenEditor { file, line } = action else {
+            panic!("esperava OpenEditor");
+        };
+        assert_eq!(file, canonical(&dir.path().join("config")));
+        assert_eq!(line, 4, "Host b está na 4ª linha");
+        assert_eq!(backup_count(&store, "config"), 1);
+    }
+
+    #[test]
+    fn editor_finished_reloads_and_reports_errors() {
+        let (dir, mut app) = app_with("Host a\n");
+        fs::write(dir.path().join("config"), "Host a\nHost novo\n").unwrap();
+        app.editor_finished(Err("o editor falhou".into()));
+        assert_eq!(app.config.hosts().count(), 2);
+        assert_eq!(app.popup.as_ref().unwrap().message, "o editor falhou");
     }
 
     #[test]
