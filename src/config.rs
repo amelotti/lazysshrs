@@ -1,58 +1,51 @@
 use std::fs;
 use std::path::PathBuf;
+
+use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::ssh_config::expand_tilde;
+
+/// Configuração em `~/.config/lazysshrs` (TOML).
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AppConfig {
+    /// Pasta com o `config` principal do ssh. Aceita `~`.
     pub workdir: String,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
-        let home_dir = home::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-        Self {
-            workdir: home_dir.join(".ssh").to_string_lossy().to_string(),
-        }
+        Self { workdir: "~/.ssh".to_string() }
     }
 }
 
 impl AppConfig {
-    pub fn load() -> Result<Self, Box<dyn std::error::Error>> {
-        let config_path = Self::get_config_path()?;
-        
-        if config_path.exists() {
-            let content = fs::read_to_string(&config_path)?;
-            let config: AppConfig = toml::from_str(&content)?;
-            Ok(config)
+    pub fn load() -> Result<Self> {
+        let path = Self::path()?;
+        if path.exists() {
+            let content = fs::read_to_string(&path).with_context(|| format!("lendo {}", path.display()))?;
+            toml::from_str(&content).with_context(|| format!("interpretando {}", path.display()))
         } else {
-            let config = AppConfig::default();
+            let config = Self::default();
             config.save()?;
             Ok(config)
         }
     }
 
-    pub fn save(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let config_path = Self::get_config_path()?;
-        
-        if let Some(parent) = config_path.parent() {
+    pub fn save(&self) -> Result<()> {
+        let path = Self::path()?;
+        if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        
-        let content = toml::to_string_pretty(self)?;
-        fs::write(&config_path, content)?;
-        Ok(())
+        fs::write(&path, toml::to_string_pretty(self)?).with_context(|| format!("gravando {}", path.display()))
     }
 
-    fn get_config_path() -> Result<PathBuf, Box<dyn std::error::Error>> {
-        let home_dir = home::home_dir().ok_or("Could not find home directory")?;
-        Ok(home_dir.join(".config").join("lazysshrs"))
+    fn path() -> Result<PathBuf> {
+        let home = home::home_dir().context("diretório home não encontrado")?;
+        Ok(home.join(".config").join("lazysshrs"))
     }
 
-    pub fn get_main_config_path(&self) -> PathBuf {
-        PathBuf::from(&self.workdir).join("config")
-    }
-
-    pub fn get_workdir(&self) -> PathBuf {
-        PathBuf::from(&self.workdir)
+    pub fn workdir(&self) -> PathBuf {
+        expand_tilde(&self.workdir)
     }
 }
