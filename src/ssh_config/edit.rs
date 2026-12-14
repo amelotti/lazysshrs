@@ -17,6 +17,7 @@ use anyhow::{bail, Context, Result};
 
 use super::parser::{split_args, split_line};
 use super::{canonical, SshConfig, SshHost};
+use crate::backup::Backups;
 
 /// Recuo usado em blocos novos. `&str` com lifetime `'static`: literais de
 /// texto ficam embutidos no binário e valem durante todo o programa.
@@ -308,14 +309,20 @@ fn append_block(file: &Path, block: &[String]) -> Result<()> {
     write_lines(file, &lines)
 }
 
+/// `true` se o arquivo ainda não é lido a partir do config principal e,
+/// portanto, vai precisar de um `Include`.
+fn needs_include(config: &SshConfig, file: &Path) -> bool {
+    let file = canonical(file);
+    file != canonical(&config.main_config_path()) && !config.files.contains(&file)
+}
+
 /// Garante que o arquivo seja lido a partir do config principal.
 fn ensure_included(config: &SshConfig, file: &Path) -> Result<()> {
-    let main = config.main_config_path();
-    let file = canonical(file);
-    if file == canonical(&main) || config.files.contains(&file) {
+    if !needs_include(config, file) {
         return Ok(());
     }
-    let include = format!("Include {}", file.display());
+    let main = config.main_config_path();
+    let include = format!("Include {}", canonical(file).display());
     let mut lines = read_lines(&main)?;
     if lines.iter().any(|l| l.trim() == include) {
         return Ok(());
@@ -330,8 +337,60 @@ fn ensure_included(config: &SshConfig, file: &Path) -> Result<()> {
     write_lines(&main, &lines)
 }
 
-/// Executa uma alteração. Cada variante do enum vira uma sequência de passos.
-pub fn apply(config: &SshConfig, change: &Change) -> Result<()> {
+/// Arquivos que uma alteração vai gravar, sem repetição.
+///
+/// Um `Move` a partir do config principal grava nele duas vezes (remove o
+/// bloco e depois acrescenta o `Include`), mas ele aparece uma vez só aqui:
+/// o backup precisa guardar o estado *original*, não o intermediário.
+fn touched_files(config: &SshConfig, change: &Change) -> Vec<PathBuf> {
+    let mut files = match change {
+        Change::Add { file, .. } => vec![file.clone()],
+        Change::Replace { host, .. } | Change::Remove { host } => vec![host.file.clone()],
+        Change::Move { host, to, .. } => vec![host.file.clone(), to.clone()],
+    };
+    if let Change::Add { file: dest, .. } | Change::Move { to: dest, .. } = change {
+        if needs_include(config, dest) {
+            files.push(config.main_config_path());
+        }
+    }
+    // Remove duplicatas comparando os caminhos canônicos. `HashSet::insert`
+    // devolve `false` para o que já foi visto, então o `retain` (que mantém
+    // só os itens para os quais a closure devolve `true`) descarta as
+    // repetições e preserva a ordem original.
+    let mut seen = HashSet::new();
+    files.retain(|f| seen.insert(canonical(f)));
+    files
+}
+
+/// Executa uma alteração em três etapas:
+///
+/// 1. **Verificação**: confere se o bloco ainda está onde estava (para quem
+///    altera um host existente). Se falhar, nada é tocado, nem o backup.
+/// 2. **Backup**: copia cada arquivo que será gravado, uma vez só, com o
+///    conteúdo de antes da operação. Se um backup falhar, nada é gravado.
+/// 3. **Escrita**: cada variante do enum vira uma sequência de passos.
+///
+/// `backups` é um `Option<&Backups>`: `None` desliga os backups (é o que os
+/// testes deste módulo usam, para não depender de um diretório externo).
+pub fn apply(config: &SshConfig, change: &Change, backups: Option<&Backups>) -> Result<()> {
+    // 1. Verificação. `if let` com *or-pattern*: as três variantes têm um
+    // campo `host`, então o padrão liga `host` em qualquer uma delas.
+    if let Change::Replace { host, .. } | Change::Move { host, .. } | Change::Remove { host } =
+        change
+    {
+        checked_lines(host)?;
+    }
+
+    // 2. Backup.
+    if let Some(backups) = backups {
+        for file in touched_files(config, change) {
+            backups
+                .save(&config.workdir, &file)
+                .context("backup falhou; nada foi gravado")?;
+        }
+    }
+
+    // 3. Escrita.
     match change {
         Change::Add { file, block } => {
             append_block(file, block)?;
@@ -339,10 +398,9 @@ pub fn apply(config: &SshConfig, change: &Change) -> Result<()> {
         }
         Change::Replace { host, block } => replace_block(host, block),
         Change::Move { host, to, block } => {
-            // Confere a origem antes de gravar o destino e grava o destino antes
-            // de apagar a origem, para nunca perder o host. O Include vem por
-            // último porque desloca as linhas do config principal.
-            checked_lines(host)?;
+            // Grava o destino antes de apagar a origem, para nunca perder o
+            // host. O Include vem por último porque desloca as linhas do
+            // config principal.
             append_block(to, block)?;
             remove_block(host)?;
             ensure_included(config, to)
@@ -407,7 +465,9 @@ mod tests {
                 ],
             ),
         );
-        config.apply(&Change::Replace { host, block }).unwrap();
+        config
+            .apply(&Change::Replace { host, block }, None)
+            .unwrap();
         // ProxyJump (não controlado aqui) ficou; User (vazio) saiu; os dois
         // LocalForward viraram um; Port (novo) foi para o fim do bloco.
         assert_eq!(
@@ -423,9 +483,12 @@ mod tests {
         let (dir, config) =
             setup("Host a\n  User x\n\n# b\nHost b\n  User y\n\nInclude extra\nHost c\n");
         config
-            .apply(&Change::Remove {
-                host: location(&config, "b"),
-            })
+            .apply(
+                &Change::Remove {
+                    host: location(&config, "b"),
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(
             read(&dir.path().join("config")),
@@ -437,9 +500,12 @@ mod tests {
     fn remove_last_host_trims_trailing_blank_lines() {
         let (dir, config) = setup("Host a\n\nHost b\n  User y\n");
         config
-            .apply(&Change::Remove {
-                host: location(&config, "b"),
-            })
+            .apply(
+                &Change::Remove {
+                    host: location(&config, "b"),
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(read(&dir.path().join("config")), "Host a\n");
     }
@@ -448,9 +514,12 @@ mod tests {
     fn remove_is_case_insensitive_and_matches_exact_names() {
         let (dir, config) = setup("host web-2\n  User a\nHOST web\n  User b\n");
         config
-            .apply(&Change::Remove {
-                host: location(&config, "web"),
-            })
+            .apply(
+                &Change::Remove {
+                    host: location(&config, "web"),
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(read(&dir.path().join("config")), "host web-2\n  User a\n");
     }
@@ -461,10 +530,13 @@ mod tests {
         let file = config.file_for_folder("work");
         let block = render_new(&spec(&["n"], &[("HostName", &["1.2.3.4"]), ("User", &[])]));
         config
-            .apply(&Change::Add {
-                file: file.clone(),
-                block,
-            })
+            .apply(
+                &Change::Add {
+                    file: file.clone(),
+                    block,
+                },
+                None,
+            )
             .unwrap();
         let include = format!("Include {}", canonical(&file).display());
         assert_eq!(
@@ -478,10 +550,13 @@ mod tests {
         let config = SshConfig::load(dir.path()).unwrap();
         let block = render_new(&spec(&["m"], &[]));
         config
-            .apply(&Change::Add {
-                file: file.clone(),
-                block,
-            })
+            .apply(
+                &Change::Add {
+                    file: file.clone(),
+                    block,
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(read(&file), "Host n\n    HostName 1.2.3.4\n\nHost m\n");
         assert_eq!(
@@ -496,10 +571,13 @@ mod tests {
         let config = SshConfig::load(dir.path()).unwrap();
         let file = config.file_for_folder("");
         config
-            .apply(&Change::Add {
-                file,
-                block: render_new(&spec(&["x"], &[])),
-            })
+            .apply(
+                &Change::Add {
+                    file,
+                    block: render_new(&spec(&["x"], &[])),
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(read(&dir.path().join("config")), "Host x\n");
     }
@@ -511,11 +589,14 @@ mod tests {
         let block = read_block(&host).unwrap();
         let to = config.file_for_folder("other");
         config
-            .apply(&Change::Move {
-                host,
-                to: to.clone(),
-                block,
-            })
+            .apply(
+                &Change::Move {
+                    host,
+                    to: to.clone(),
+                    block,
+                },
+                None,
+            )
             .unwrap();
         assert_eq!(read(&to), "Host a\n  User x\n");
         assert!(read(&dir.path().join("config")).ends_with("\nHost b\n"));
@@ -529,7 +610,7 @@ mod tests {
         // Simula outra pessoa editando o arquivo depois da leitura.
         fs::write(dir.path().join("config"), "Host b\nHost a\n").unwrap();
         // `unwrap_err()` é o inverso de `unwrap()`: exige um `Err`.
-        let err = config.apply(&Change::Remove { host }).unwrap_err();
+        let err = config.apply(&Change::Remove { host }, None).unwrap_err();
         assert!(err.to_string().contains("recarregue"));
         assert_eq!(read(&dir.path().join("config")), "Host b\nHost a\n");
     }

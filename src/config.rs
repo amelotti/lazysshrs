@@ -4,6 +4,7 @@
 //!
 //! ```toml
 //! workdir = "~/.ssh"
+//! backup_keep = 20    # versões guardadas por arquivo; 0 desliga os backups
 //! ```
 
 use std::fs;
@@ -16,7 +17,17 @@ use anyhow::{Context, Result};
 // outro crate (aqui, `toml`).
 use serde::{Deserialize, Serialize};
 
+use crate::backup::Backups;
 use crate::ssh_config::expand_tilde;
+
+/// Quantas versões de backup guardar por arquivo, se a configuração não disser.
+const DEFAULT_BACKUP_KEEP: usize = 20;
+
+/// Função usada pelo serde para preencher `backup_keep` quando o campo não
+/// existe no arquivo (veja o atributo `#[serde(default = ...)]` abaixo).
+fn default_backup_keep() -> usize {
+    DEFAULT_BACKUP_KEEP
+}
 
 /// Configuração em `~/.config/lazysshrs` (TOML).
 ///
@@ -28,6 +39,15 @@ use crate::ssh_config::expand_tilde;
 pub struct AppConfig {
     /// Pasta com o `config` principal do ssh. Aceita `~`.
     pub workdir: String,
+    /// Versões de backup guardadas por arquivo (0 desliga).
+    ///
+    /// Arquivos de configuração criados por versões antigas do app não têm
+    /// este campo. Sem o `#[serde(default = ...)]`, ler um deles daria erro
+    /// ("missing field"); com ele, o serde chama a função indicada e usa o
+    /// valor devolvido. É assim que se adiciona campos a um formato salvo sem
+    /// quebrar quem já o usa (*compatibilidade retroativa*).
+    #[serde(default = "default_backup_keep")]
+    pub backup_keep: usize,
 }
 
 /// Implementação manual de `Default` (em vez de `derive`), porque o padrão
@@ -36,6 +56,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             workdir: "~/.ssh".to_string(),
+            backup_keep: DEFAULT_BACKUP_KEEP,
         }
     }
 }
@@ -80,5 +101,33 @@ impl AppConfig {
     /// Workdir com o `~` expandido.
     pub fn workdir(&self) -> PathBuf {
         expand_tilde(&self.workdir)
+    }
+
+    /// Política de backup, ou `None` se estiver desligada (ou se não houver
+    /// um diretório home onde guardar).
+    pub fn backups(&self) -> Option<Backups> {
+        if self.backup_keep == 0 {
+            return None;
+        }
+        // `?` em uma função que devolve `Option`: se `default_dir()` for
+        // `None`, a função devolve `None` na hora.
+        Some(Backups::new(Backups::default_dir()?, self.backup_keep))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_without_backup_keep_still_loads() {
+        let config: AppConfig = toml::from_str("workdir = \"~/.ssh\"\n").unwrap();
+        assert_eq!(config.backup_keep, DEFAULT_BACKUP_KEEP);
+    }
+
+    #[test]
+    fn zero_disables_backups() {
+        let config: AppConfig = toml::from_str("workdir = \"~/.ssh\"\nbackup_keep = 0\n").unwrap();
+        assert!(config.backups().is_none());
     }
 }

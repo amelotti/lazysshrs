@@ -25,6 +25,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
+use crate::backup::Backups;
+
 // `pub use` reexporta itens dos submódulos. Para quem está fora, eles parecem
 // definidos aqui mesmo: `crate::ssh_config::Change` em vez de
 // `crate::ssh_config::edit::Change`. Isso esconde a organização interna e
@@ -266,8 +268,10 @@ impl SshConfig {
     }
 
     /// Aplica uma alteração nos arquivos (delega para o submódulo `edit`).
-    pub fn apply(&self, change: &Change) -> Result<()> {
-        edit::apply(self, change)
+    ///
+    /// Com `backups`, cada arquivo é copiado antes de ser gravado.
+    pub fn apply(&self, change: &Change, backups: Option<&Backups>) -> Result<()> {
+        edit::apply(self, change, backups)
     }
 
     /// Rótulo curto de um arquivo para cabeçalhos de grupo.
