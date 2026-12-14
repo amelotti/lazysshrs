@@ -1,10 +1,26 @@
 //! Estado da aplicação e tratamento de teclas, sem dependência do terminal.
+//!
+//! ## A arquitetura em uma frase
+//!
+//! O `App` guarda *todo* o estado (que tela está aberta, qual host está
+//! selecionado, o que foi digitado...). A cada tecla, `handle_key` altera esse
+//! estado. A cada volta do loop, `ui::render` desenha a tela a partir do
+//! estado. Nada mais.
+//!
+//! Esse padrão (estado → desenho, evento → novo estado) é o mesmo de Elm,
+//! React/Redux e da maioria dos apps com ratatui. A vantagem é que o `App` não
+//! sabe nada de terminal e pode ser testado com teclas simuladas (veja os
+//! testes no fim do arquivo).
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 
 use fuzzy_matcher::skim::SkimMatcherV2;
+// Importamos o trait `FuzzyMatcher` só para ganhar o método `fuzzy_match` no
+// `SkimMatcherV2`. Sem esta linha o compilador diria que o método não existe.
 use fuzzy_matcher::FuzzyMatcher;
+// O ratatui reexporta o crossterm (a biblioteca de terminal). Usar a
+// reexportação garante que as versões dos dois sejam compatíveis.
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::widgets::ListState;
 
@@ -14,8 +30,14 @@ use crate::ssh_config::{
     canonical, read_block, render_edit, render_new, Change, Entry, HostLocation, SshConfig, SshHost,
 };
 
+/// Quantos hosts PageUp/PageDown pulam.
 const PAGE: usize = 10;
 
+/// Telas da aplicação. Só uma fica ativa por vez.
+///
+/// `Copy` permite copiar o valor implicitamente, como um número (`let a = b;`
+/// copia em vez de mover). Só é possível em tipos pequenos e sem dados no
+/// heap, como este enum sem campos.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Screen {
     List,
@@ -24,17 +46,23 @@ pub enum Screen {
     Confirm,
 }
 
+/// O que o loop do terminal deve fazer depois de uma tecla.
+///
+/// Conectar via ssh exige mexer no terminal (sair da TUI), o que o `App` não
+/// sabe fazer. Então ele só *pede* a ação, e o `tui.rs` a executa.
 pub enum Action {
     None,
     Quit,
     Connect(String),
 }
 
+/// O formulário está criando um host novo ou editando um existente?
 pub enum FormTarget {
     New,
     Edit(HostLocation),
 }
 
+/// Janela de mensagem sobreposta a qualquer tela.
 pub struct Popup {
     pub title: String,
     pub message: String,
@@ -51,17 +79,28 @@ pub struct Pending {
     pub select: Option<String>,
 }
 
+/// Estado da tela de busca.
 #[derive(Default)]
 pub struct Search {
     pub query: String,
     /// Índices em `config.entries`, do melhor para o pior resultado.
+    ///
+    /// Guardamos índices em vez de referências (`&SshHost`) de propósito:
+    /// uma struct que guarda referências para dentro de outra parte do mesmo
+    /// `App` exigiria lifetimes complicados (e o compilador não deixaria
+    /// alterar `config` enquanto elas existissem). Índices são só números.
     pub results: Vec<usize>,
+    /// Item destacado na lista de resultados.
     pub state: ListState,
 }
 
+/// Todo o estado da aplicação.
 pub struct App {
     pub config: SshConfig,
     pub screen: Screen,
+    /// `ListState` é do ratatui: guarda o item selecionado e a rolagem da
+    /// lista. Ele fica no `App` (e não no widget) porque widgets do ratatui
+    /// são recriados a cada quadro; o estado precisa sobreviver entre quadros.
     pub list_state: ListState,
     pub search: Search,
     pub form: HostForm,
@@ -69,11 +108,14 @@ pub struct App {
     pub form_error: Option<String>,
     pub pending: Option<Pending>,
     pub popup: Option<Popup>,
+    /// Canal do teste de porta em andamento (`None` se não houver nenhum).
+    /// Campo privado (sem `pub`): só o próprio `App` mexe nele.
     ping: Option<Receiver<String>>,
     matcher: SkimMatcherV2,
 }
 
 impl App {
+    /// Cria o app com a configuração carregada e seleciona o primeiro host.
     pub fn new(config: SshConfig) -> Self {
         let mut app = Self {
             config,
@@ -88,6 +130,11 @@ impl App {
             ping: None,
             matcher: SkimMatcherV2::default(),
         };
+        // Duas linhas em vez de `app.select_index(app.host_indices().next())`.
+        // Na versão de uma linha, o iterador de `host_indices()` mantém `app`
+        // emprestado (leitura) enquanto `select_index` precisa dele mutável, e
+        // o compilador recusa. Guardando o resultado antes, o primeiro
+        // empréstimo termina e o segundo fica liberado.
         let first = app.host_indices().next();
         app.select_index(first);
         app
@@ -99,6 +146,11 @@ impl App {
 
     // ---- seleção -------------------------------------------------------
 
+    /// Índices das entradas que são hosts (pula os cabeçalhos).
+    ///
+    /// `DoubleEndedIterator` permite percorrer também de trás para frente
+    /// (`next_back`), o que usamos em `reload`. O `'_` é um *lifetime anônimo*:
+    /// "o iterador empresta `self` por algum tempo; o compilador que deduza".
     fn host_indices(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
         self.config.entries.iter().enumerate().filter(|(_, e)| e.as_host().is_some()).map(|(i, _)| i)
     }
@@ -107,38 +159,57 @@ impl App {
         self.list_state.select(index);
     }
 
+    /// Host selecionado na lista principal.
+    ///
+    /// Uma cadeia de `Option`: índice selecionado (pode não haver) → entrada
+    /// nesse índice (pode estar fora da faixa) → host (pode ser cabeçalho).
+    /// `and_then` encadeia cada passo e para no primeiro `None`.
     pub fn selected_host(&self) -> Option<&SshHost> {
         self.list_state.selected().and_then(|i| self.config.entries.get(i)).and_then(Entry::as_host)
     }
 
+    /// Host destacado na lista de resultados da busca.
     pub fn search_selected_host(&self) -> Option<&SshHost> {
         self.search
             .state
             .selected()
             .and_then(|i| self.search.results.get(i))
+            // `|&i|` desestrutura a referência: recebe `&usize`, liga `i` como
+            // `usize` (possível porque `usize` é `Copy`).
             .and_then(|&i| self.config.entries.get(i))
             .and_then(Entry::as_host)
     }
 
     /// Move `steps` hosts para frente (positivo) ou para trás, pulando
     /// cabeçalhos. Um passo simples dá a volta na lista; páginas param na ponta.
+    ///
+    /// `isize` é o inteiro *com* sinal do tamanho de um ponteiro, para poder
+    /// representar passos negativos.
     fn move_selection(&mut self, steps: isize) {
         let hosts: Vec<usize> = self.host_indices().collect();
+        // Lista vazia: nada a selecionar. Antes da refatoração, este caso
+        // causava pânico com `hosts.len() - 1` (subtração em `usize` zero).
         if hosts.is_empty() {
             self.select_index(None);
             return;
         }
+        // Posição do host selecionado dentro de `hosts`.
         let current = self.list_state.selected().and_then(|s| hosts.iter().position(|&i| i == s));
         let last = hosts.len() - 1;
+        // `match` com guardas, avaliadas em ordem: o primeiro braço que casar
+        // vence.
         let pos = match current {
             None => 0,
             Some(p) if steps == 1 && p == last => 0,
             Some(p) if steps == -1 && p == 0 => last,
+            // `saturating_add_signed` soma um `isize` a um `usize` sem estourar:
+            // abaixo de 0 fica em 0, e acima do máximo fica no máximo.
             Some(p) => p.saturating_add_signed(steps).min(last),
         };
         self.select_index(Some(hosts[pos]));
     }
 
+    /// Seleciona o host com este nome principal. Devolve se encontrou.
     fn select_host_named(&mut self, name: &str) -> bool {
         let found = self
             .config
@@ -155,12 +226,27 @@ impl App {
 
     /// Relê os arquivos e tenta manter a seleção.
     pub fn reload(&mut self, select: Option<&str>) {
+        // Guardamos *cópias* (`to_string`) das informações da seleção atual:
+        // logo abaixo `self.config` será substituído, e referências para a
+        // configuração antiga deixariam de ser válidas (o compilador não
+        // permitiria mantê-las).
         let previous_name = self.selected_host().map(|h| h.name().to_string());
         let previous_index = self.list_state.selected().unwrap_or(0);
+        // Observação de estudo: este `.clone()` é dispensável. O empréstimo de
+        // `self.config.workdir` termina quando `load` retorna (o resultado não
+        // guarda referência nenhuma), então `self.config = config` já seria
+        // permitido. Experimente trocar por `&self.config.workdir` e ver que
+        // compila: é um bom jeito de sentir o "NLL" (non-lexical lifetimes),
+        // em que o empréstimo termina no último uso, não no fim do bloco.
         match SshConfig::load(&self.config.workdir.clone()) {
             Ok(config) => self.config = config,
+            // `{e:#}` é o formato "alternativo" do anyhow: mostra o erro e
+            // toda a cadeia de contexto, como "gravando x: Permission denied".
+            // `return self.error(...)` funciona porque `error` também
+            // devolve `()`, o mesmo tipo desta função.
             Err(e) => return self.error(format!("{e:#}")),
         }
+        // `Option::or`: usa `select` se houver; senão, o nome anterior.
         let name = select.map(str::to_string).or(previous_name);
         if name.is_some_and(|n| self.select_host_named(&n)) {
             return;
@@ -178,7 +264,11 @@ impl App {
 
     /// Chamado a cada volta do loop: recebe resultados de tarefas em segundo plano.
     pub fn tick(&mut self) {
+        // `if let Some(rx) = &self.ping`: empresta o receptor sem tirá-lo do
+        // `Option`.
         if let Some(rx) = &self.ping {
+            // `try_recv` não bloqueia: devolve na hora, com ou sem mensagem.
+            // (`recv` esperaria, travando a interface.)
             match rx.try_recv() {
                 Ok(message) => {
                     self.ping = None;
@@ -187,6 +277,7 @@ impl App {
                     }
                 }
                 Err(TryRecvError::Empty) => {}
+                // A thread terminou sem enviar nada (não deveria acontecer).
                 Err(TryRecvError::Disconnected) => self.ping = None,
             }
         }
@@ -198,6 +289,9 @@ impl App {
 
     fn start_ping(&mut self) {
         let Some(host) = self.selected_host() else { return };
+        // Copiamos o hostname para uma `String` porque ele vai para outra
+        // thread, que precisa ser dona dos dados (não pode guardar um `&str`
+        // emprestado do `App`).
         let hostname = host.effective_hostname().to_string();
         match host.effective_port() {
             Err(e) => self.error(e),
@@ -214,6 +308,8 @@ impl App {
     fn show_help(&mut self) {
         self.popup = Some(Popup {
             title: "Ajuda".into(),
+            // Um array de `&str` unido com quebras de linha: fica mais legível
+            // que uma string longa cheia de `\n`.
             message: [
                 "Enter      conectar via ssh",
                 "↑↓ / j k   navegar   PgUp PgDn Home End",
@@ -231,13 +327,20 @@ impl App {
 
     // ---- teclas --------------------------------------------------------
 
+    /// Ponto de entrada de todas as teclas. Encaminha para o tratador da tela
+    /// atual.
     pub fn handle_key(&mut self, key: KeyEvent) -> Action {
+        // `contains` em `KeyModifiers`: os modificadores são um *bitflag*
+        // (vários podem estar ativos ao mesmo tempo, como Ctrl+Shift).
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return Action::Quit;
         }
+        // Com um popup aberto, ele captura todas as teclas.
         if self.popup.is_some() {
             if matches!(key.code, KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q')) {
                 self.popup = None;
+                // Descartar o receptor faz o `send` da thread falhar em
+                // silêncio; a thread termina sozinha.
                 self.ping = None;
             }
             return Action::None;
@@ -254,10 +357,15 @@ impl App {
     fn on_list_key(&mut self, key: KeyEvent) -> Action {
         match key.code {
             KeyCode::Char('q') => return Action::Quit,
+            // `|` nos padrões: qualquer uma das teclas.
             KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
             KeyCode::Up | KeyCode::Char('k') => self.move_selection(-1),
+            // `as isize` converte entre tipos numéricos. Rust nunca converte
+            // números implicitamente; a conversão é sempre explícita.
             KeyCode::PageDown => self.move_selection(PAGE as isize),
             KeyCode::PageUp => self.move_selection(-(PAGE as isize)),
+            // Um passo enorme para cada lado leva à ponta da lista.
+            // `saturating_add_signed` impede o estouro.
             KeyCode::Home | KeyCode::Char('g') => self.move_selection(isize::MIN / 2),
             KeyCode::End | KeyCode::Char('G') => self.move_selection(isize::MAX / 2),
             KeyCode::Enter => {
@@ -288,6 +396,7 @@ impl App {
         match key.code {
             KeyCode::Esc => self.screen = Screen::List,
             KeyCode::Enter => {
+                // Leva para a lista principal o host destacado na busca.
                 if let Some(&i) = self.search.state.selected().and_then(|s| self.search.results.get(s)) {
                     self.select_index(Some(i));
                 }
@@ -315,15 +424,26 @@ impl App {
             return;
         }
         let current = self.search.state.selected().unwrap_or(0);
+        // `rem_euclid` é o resto que nunca fica negativo: -1 rem_euclid 5 = 4.
+        // (O operador `%` daria -1.) É o que faz a seleção dar a volta.
         self.search.state.select(Some((current as isize + delta).rem_euclid(len as isize) as usize));
     }
 
+    /// Melhor pontuação fuzzy entre os nomes, o HostName e o User do host.
     fn score(&self, host: &SshHost, query: &str) -> Option<i64> {
+        // `chain` concatena iteradores. Um `Option` também é iterável (0 ou 1
+        // item), então dá para encadear `host.get(...)` direto.
         let fields = host.names.iter().map(String::as_str).chain(host.get("HostName")).chain(host.get("User"));
+        // `max()` de um iterador vazio é `None`: nenhum campo casou.
         fields.filter_map(|f| self.matcher.fuzzy_match(f, query)).max()
     }
 
     fn update_search(&mut self) {
+        // Cópia da consulta já sem espaços nas pontas. Uma referência
+        // (`let query = self.search.query.trim();`) também funcionaria:
+        // vários empréstimos de leitura podem coexistir, e o último uso dela
+        // vem antes da atribuição a `self.search.results`. A cópia é barata e
+        // deixa a função mais robusta a mudanças.
         let query = self.search.query.trim().to_string();
         let mut scored: Vec<(usize, i64)> = self
             .config
@@ -331,9 +451,11 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(i, e)| e.as_host().map(|h| (i, h)))
+            // Consulta vazia mostra todos os hosts, com pontuação 0.
             .filter_map(|(i, h)| if query.is_empty() { Some((i, 0)) } else { self.score(h, &query).map(|s| (i, s)) })
             .collect();
         // Ordenação estável: empates mantêm a ordem do arquivo.
+        // `b.1.cmp(&a.1)` (b antes de a) ordena do maior para o menor.
         scored.sort_by(|a, b| b.1.cmp(&a.1));
         self.search.results = scored.into_iter().map(|(i, _)| i).collect();
         self.search.state.select(if self.search.results.is_empty() { None } else { Some(0) });
@@ -342,6 +464,8 @@ impl App {
     // ---- formulário ----------------------------------------------------
 
     fn open_new_form(&mut self) {
+        // Sugere a pasta do host selecionado: quem está navegando num grupo
+        // provavelmente quer adicionar nele.
         let folder = self.selected_host().map(|h| self.config.folder_of(&h.source_file)).unwrap_or_default();
         self.form = HostForm::new_in_folder(folder);
         self.form_target = FormTarget::New;
@@ -351,7 +475,15 @@ impl App {
 
     fn open_edit_form(&mut self) {
         let Some(host) = self.selected_host() else { return };
+        // Montamos o formulário numa variável antes de atribuir: `host` é um
+        // empréstimo de `self`, e atribuir `self.form` direto enquanto `host`
+        // ainda vai ser usado (na linha seguinte) seria alterar `self`
+        // durante um empréstimo. O compilador recusaria (erro E0506).
         let form = HostForm::from_host(host, self.config.folder_of(&host.source_file));
+        // `host.into()` converte `&SshHost` em `HostLocation` usando o
+        // `impl From` de `edit.rs`. O tipo de destino vem de
+        // `FormTarget::Edit(HostLocation)`. Depois desta linha `host` não é
+        // mais usado, e o empréstimo termina.
         self.form_target = FormTarget::Edit(host.into());
         self.form = form;
         self.form_error = None;
@@ -364,6 +496,7 @@ impl App {
             KeyCode::Esc => self.screen = Screen::List,
             KeyCode::Tab | KeyCode::Down => self.form.next_field(),
             KeyCode::BackTab | KeyCode::Up => self.form.prev_field(),
+            // `match` direto sobre o resultado de `plan_save()`.
             KeyCode::Enter => match self.plan_save() {
                 Ok(pending) => {
                     self.form_error = None;
@@ -377,22 +510,33 @@ impl App {
             KeyCode::Backspace => self.form.pop_char(),
             _ => {}
         }
+        // Proteção extra: o índice do campo nunca deve sair da faixa.
         if self.form.current >= FIELDS.len() {
             self.form.current = 0;
         }
     }
 
     /// Valida o formulário e monta a alteração a ser confirmada.
+    ///
+    /// Repare que esta função recebe `&self` (só leitura): ela *planeja* a
+    /// alteração mas não grava nada. A gravação só acontece em
+    /// `on_confirm_key`, depois de o usuário revisar o texto.
     pub fn plan_save(&self) -> Result<Pending, String> {
+        // `?` com `Result<_, String>`: se a validação falhar, a mensagem
+        // volta direto para quem chamou.
         self.form.validate()?;
         let spec = self.form.spec();
+        // `&self.form_target` com `match`: emprestamos o `HostLocation` de
+        // dentro em vez de movê-lo para fora do `self`.
         let editing = match &self.form_target {
             FormTarget::Edit(loc) => Some(loc),
             FormTarget::New => None,
         };
 
+        // Nenhum nome pode pertencer a outro host.
         for name in &spec.names {
             if let Some(other) = self.config.find_host(name) {
+                // Na edição, o próprio host não conta como duplicado.
                 let is_self = editing.is_some_and(|l| l.file == other.source_file && l.lines == other.lines);
                 if !is_self {
                     return Err(format!("já existe um host '{name}' em {}", other.source_file.display()));
@@ -400,20 +544,29 @@ impl App {
             }
         }
 
+        // Closure que valida a pasta e devolve o arquivo correspondente. Fica
+        // numa closure porque é usada em dois lugares e só deve rodar quando
+        // a pasta realmente importa.
         let folder_file = || -> Result<PathBuf, String> {
             self.form.validate_folder()?;
             Ok(self.config.file_for_folder(self.form.folder()))
         };
 
+        // Desestruturação de tupla direto no `let`: o `match` devolve
+        // `(Change, &str)`.
         let (change, title) = match editing {
             None => {
                 let file = folder_file()?;
                 (Change::Add { file, block: render_new(&spec) }, "Adicionar host")
             }
             Some(loc) => {
+                // `map_err` converte o `anyhow::Error` em `String`, o tipo de
+                // erro desta função.
                 let original = read_block(loc).map_err(|e| format!("{e:#}"))?;
                 let block = render_edit(&original, &spec);
                 let original_folder = self.config.folder_of(&loc.file);
+                // Pasta inalterada: continua no mesmo arquivo, mesmo que não
+                // se chame `config` (ex.: `conf.d/web.conf`).
                 let to = if self.form.folder() == original_folder.trim_matches('/') {
                     loc.file.clone()
                 } else {
@@ -428,6 +581,8 @@ impl App {
         };
 
         Ok(Pending {
+            // A ordem dos campos importa aqui: `preview` usa `change` por
+            // referência, então vem antes de `change` ser movido para a struct.
             preview: change.block().to_vec(),
             change,
             title,
@@ -438,6 +593,8 @@ impl App {
 
     fn ask_delete(&mut self) {
         let Some(host) = self.selected_host() else { return };
+        // Anotação de tipo (`: HostLocation`) para que o `.into()` saiba o
+        // destino da conversão.
         let loc: HostLocation = host.into();
         match read_block(&loc) {
             Ok(preview) => {
@@ -457,6 +614,7 @@ impl App {
     fn on_confirm_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Esc | KeyCode::Char('n') => {
+                // `take()` tira o `Pending` do `Option`, deixando `None`.
                 if let Some(p) = self.pending.take() {
                     self.screen = p.back;
                 }
@@ -467,6 +625,9 @@ impl App {
                 if let Err(e) = self.config.apply(&pending.change) {
                     self.error(format!("{e:#}"));
                 }
+                // Recarrega sempre, mesmo após erro: a tela passa a refletir
+                // o que está de fato nos arquivos. `as_deref()` converte
+                // `Option<String>` em `Option<&str>`.
                 self.reload(pending.select.as_deref());
             }
             _ => {}
@@ -474,6 +635,8 @@ impl App {
     }
 }
 
+// Testes da máquina de estados: simulam teclas e verificam o estado e os
+// arquivos resultantes, sem abrir terminal nenhum.
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,6 +653,8 @@ mod tests {
         (dir, app)
     }
 
+    /// Simula uma tecla. `KeyEvent::from(KeyCode)` cria o evento sem
+    /// modificadores (o crossterm implementa `From` para isso).
     fn press(app: &mut App, code: KeyCode) -> Action {
         app.handle_key(KeyEvent::from(code))
     }
@@ -545,6 +710,7 @@ mod tests {
     #[test]
     fn enter_connects_using_host_name() {
         let (_dir, mut app) = app_with("Host x y\n");
+        // `matches!` com guarda: casa com `Connect(n)` *e* exige `n == "x"`.
         assert!(matches!(press(&mut app, KeyCode::Enter), Action::Connect(n) if n == "x"));
     }
 
@@ -560,6 +726,7 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.screen, Screen::Confirm);
         press(&mut app, KeyCode::Enter);
+        // Mensagem do `assert!` com `{:?}`: se falhar, mostra o erro do popup.
         assert!(app.popup.is_none(), "{:?}", app.popup.as_ref().map(|p| &p.message));
         assert_eq!(
             fs::read_to_string(dir.path().join("config")).unwrap(),
