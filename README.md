@@ -86,6 +86,14 @@ cargo test
 - Diretivas depois de um `Include` sem recuo, ainda no mesmo bloco, não aparecem no host
 - Arquivos com CRLF são regravados com LF
 
+## Estudo
+
+Este projeto também é material de estudo de Rust. O guia em
+[`docs/estudo/`](docs/estudo/README.md) usa o próprio código para ensinar a
+linguagem (ownership, enums, traits, iteradores, erros), estruturas de dados,
+algoritmos (parsing, DFS em grafos, busca fuzzy) e a arquitetura de uma TUI,
+e termina com exercícios graduados.
+
 ## Estrutura do Projeto
 
 ```
