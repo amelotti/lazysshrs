@@ -48,6 +48,7 @@ src/
 ├── form.rs             campos e validação do formulário
 ├── connectivity.rs     teste TCP em thread e execução do ssh
 ├── editor.rs           abertura do $EDITOR na linha certa
+├── effective.rs        configuração efetiva (ssh -G) classificada
 ├── backup.rs           backups com rotação antes de cada gravação
 ├── app.rs              estado da aplicação e tratamento de teclas
 ├── ui.rs               desenho das telas (ratatui)

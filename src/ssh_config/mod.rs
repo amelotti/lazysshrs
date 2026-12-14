@@ -269,8 +269,9 @@ impl SshConfig {
 
     /// Aplica uma alteração nos arquivos (delega para o submódulo `edit`).
     ///
-    /// Com `backups`, cada arquivo é copiado antes de ser gravado.
-    pub fn apply(&self, change: &Change, backups: Option<&Backups>) -> Result<()> {
+    /// Com `backups`, cada arquivo é copiado antes de ser gravado; devolve
+    /// os caminhos das cópias feitas (vazio sem backups).
+    pub fn apply(&self, change: &Change, backups: Option<&Backups>) -> Result<Vec<PathBuf>> {
         edit::apply(self, change, backups)
     }
 

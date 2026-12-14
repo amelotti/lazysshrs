@@ -17,6 +17,8 @@ Este projeto foi inspirado na ferramenta [lazyssh](https://github.com/Adembc/laz
 ### 🔍 Visualização e navegação
 - Lê `~/.ssh/config` e segue `Include` (caminhos relativos, `~`, absolutos e globs como `conf.d/*.conf`), com proteção contra inclusão circular
 - Hosts agrupados pelo arquivo de origem
+- `Tab` alterna o painel de detalhes entre o bloco do arquivo e a **configuração efetiva** (`ssh -G`): o que o ssh vai usar de fato, separando as opções do bloco, as herdadas (`Host *`, `Match`, `/etc/ssh/ssh_config`) e quantas estão no valor padrão
+- Depois de salvar, excluir, recarregar ou fechar o editor, uma mensagem no rodapé confirma a ação (e mostra o nome do backup criado) por alguns segundos
 - Aceita `Chave Valor`, `Chave=Valor`, tabs e nomes entre aspas
 - Hosts só de padrões (`Host *`, `Host *.lan`) e blocos `Match` ficam fora da lista
 - Painel de detalhes com todas as diretivas, na ordem do arquivo, e o arquivo:linha de origem
@@ -84,6 +86,7 @@ cargo test
 | | `/` | buscar |
 | | `a` / `e` / `d` | adicionar / editar / excluir |
 | | `E` | abrir o arquivo do host no `$EDITOR` |
+| | `Tab` | detalhes: arquivo ⇄ configuração efetiva |
 | | `p` | testar porta TCP |
 | | `r` | recarregar arquivos |
 | | `?` | ajuda |
@@ -98,6 +101,8 @@ cargo test
 - `Include` com recuo dentro de um bloco `Host` é tratado como diretiva do host e não é seguido; sem recuo, é tratado como de nível superior
 - Diretivas depois de um `Include` sem recuo, ainda no mesmo bloco, não aparecem no host
 - Arquivos com CRLF são regravados com LF
+- O `ssh` (no `Enter` e no `ssh -G`) sempre lê `~/.ssh/config`; com outro workdir, o painel efetivo mostra um aviso
+- `ssh -G` executa os comandos de `Match exec`, como o ssh faria ao conectar
 
 ## Estudo
 
@@ -119,6 +124,7 @@ src/
 ├── form.rs             # Campos e validação do formulário de host
 ├── connectivity.rs     # Teste TCP e execução do ssh
 ├── editor.rs           # Abertura do $EDITOR na linha certa
+├── effective.rs        # Configuração efetiva via ssh -G
 ├── backup.rs           # Backups com rotação antes de cada gravação
 └── ssh_config/
     ├── mod.rs          # Modelo (SshHost, Entry, SshConfig)

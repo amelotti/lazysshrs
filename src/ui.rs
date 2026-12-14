@@ -35,7 +35,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::app::{App, Screen};
+use crate::app::{App, Details, Screen};
+use crate::effective::{EffectiveConfig, Opt};
 use crate::form::FIELDS;
 use crate::ssh_config::{Change, Entry, SshHost};
 
@@ -44,6 +45,9 @@ use crate::ssh_config::{Change, Entry, SshHost};
 const KEY: Style = Style::new().fg(Color::Yellow);
 const DIM: Style = Style::new().fg(Color::DarkGray);
 const HIGHLIGHT: Style = Style::new().add_modifier(Modifier::REVERSED);
+const INHERITED: Style = Style::new().fg(Color::Cyan);
+const NOTICE: Style = Style::new().fg(Color::Green);
+const ERROR: Style = Style::new().fg(Color::Red);
 
 /// Desenha o quadro atual. Chamado pelo loop do `tui.rs` a cada volta.
 ///
@@ -151,7 +155,20 @@ fn render_list(f: &mut Frame, app: &mut App) {
     // esta função recebe `&mut App`.
     f.render_stateful_widget(list, left, &mut app.list_state);
 
-    render_details(f, right, app.selected_host());
+    match app.details {
+        Details::File => render_details(f, right, app.selected_host(), " Detalhes · Tab: efetiva "),
+        Details::Effective => render_effective(f, right, app),
+    }
+
+    // Uma mensagem recente ocupa o lugar dos atalhos até expirar (veja
+    // `App::tick`).
+    if let Some(msg) = &app.status {
+        f.render_widget(
+            Paragraph::new(Line::styled(msg.text.as_str(), NOTICE)),
+            status,
+        );
+        return;
+    }
     status_bar(
         f,
         status,
@@ -162,19 +179,87 @@ fn render_list(f: &mut Frame, app: &mut App) {
             ("e", "editar"),
             ("d", "excluir"),
             ("p", "ping"),
-            ("r", "recarregar"),
+            ("Tab", "efetiva"),
             ("?", "ajuda"),
             ("q", "sair"),
         ],
     );
 }
 
+/// Painel com a configuração efetiva (`ssh -G`) do host selecionado.
+///
+/// Só lê o cache `app.effective`; quem roda o ssh é o `App::tick`, antes do
+/// desenho. A UI nunca executa processos nem faz E/S: só desenha o estado.
+fn render_effective(f: &mut Frame, area: Rect, app: &App) {
+    let block = Block::bordered().title(" Efetiva (ssh -G) · Tab: arquivo ");
+    // `as_ref()` transforma `&Option<Effective>` em `Option<&Effective>`, e
+    // `map` chega ao `Result` dentro dele, sem mover nada.
+    let mut lines = match app.effective.as_ref().map(|e| &e.result) {
+        None => vec![Line::styled("Nenhum host selecionado", DIM)],
+        Some(Err(e)) => vec![Line::styled(e.as_str(), ERROR)],
+        Some(Ok(config)) => effective_lines(config),
+    };
+    // `splice(0..0, ...)` insere no início sem remover nada: o intervalo
+    // vazio `0..0` diz "substitua nada, na posição 0".
+    if !app.ssh_uses_workdir() {
+        lines.splice(
+            0..0,
+            [
+                Line::styled("Atenção: o ssh lê ~/.ssh/config, não o workdir.", ERROR),
+                Line::styled(
+                    "Os valores abaixo são os do Enter, não os desta lista.",
+                    ERROR,
+                ),
+                Line::raw(""),
+            ],
+        );
+    }
+    f.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+/// Linhas do painel efetivo: as opções do bloco, as herdadas e a contagem
+/// das que estão no valor padrão.
+fn effective_lines(config: &EffectiveConfig) -> Vec<Line<'_>> {
+    // Função aninhada: só existe dentro de `effective_lines`. Ao contrário de
+    // uma closure, não captura nada do ambiente; recebe tudo por parâmetro.
+    fn option(opt: &Opt, style: Style) -> Line<'_> {
+        Line::from(vec![
+            Span::styled(format!("{} ", opt.0), style),
+            Span::raw(opt.1.as_str()),
+        ])
+    }
+    let mut lines = vec![Line::styled("Do bloco", DIM)];
+    lines.extend(config.own.iter().map(|o| option(o, KEY)));
+    if config.own.is_empty() {
+        lines.push(Line::styled("  (nenhuma diretiva)", DIM));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled("Herdadas (Host *, Match, /etc/ssh...)", DIM));
+    lines.extend(config.inherited.iter().map(|o| option(o, INHERITED)));
+    if config.inherited.is_empty() {
+        lines.push(Line::styled("  (nenhuma)", DIM));
+    }
+    lines.push(Line::raw(""));
+    lines.push(Line::styled(
+        format!("+ {} opções com o valor padrão", config.defaults),
+        DIM,
+    ));
+    lines
+}
+
 /// Painel de detalhes, usado pela lista e pela busca.
 ///
 /// Recebe `Option<&SshHost>` em vez de `&App`: depende só do que precisa, o
 /// que facilita o reuso.
-fn render_details(f: &mut Frame, area: Rect, host: Option<&SshHost>) {
-    let block = Block::bordered().title(" Detalhes ");
+///
+/// O título vem de fora porque só a lista tem o `Tab` para alternar o painel.
+fn render_details(f: &mut Frame, area: Rect, host: Option<&SshHost>, title: &str) {
+    let block = Block::bordered().title(title);
     let Some(host) = host else {
         f.render_widget(
             Paragraph::new(Line::styled("Nenhum host selecionado", DIM)).block(block),
@@ -259,7 +344,7 @@ fn render_search(f: &mut Frame, app: &mut App) {
     // posições na lista de *resultados*, não nas entradas da config.
     f.render_stateful_widget(list, left, &mut app.search.state);
 
-    render_details(f, right, app.search_selected_host());
+    render_details(f, right, app.search_selected_host(), " Detalhes ");
     status_bar(
         f,
         status,

@@ -372,7 +372,11 @@ fn touched_files(config: &SshConfig, change: &Change) -> Vec<PathBuf> {
 ///
 /// `backups` é um `Option<&Backups>`: `None` desliga os backups (é o que os
 /// testes deste módulo usam, para não depender de um diretório externo).
-pub fn apply(config: &SshConfig, change: &Change, backups: Option<&Backups>) -> Result<()> {
+pub fn apply(
+    config: &SshConfig,
+    change: &Change,
+    backups: Option<&Backups>,
+) -> Result<Vec<PathBuf>> {
     // 1. Verificação. `if let` com *or-pattern*: as três variantes têm um
     // campo `host`, então o padrão liga `host` em qualquer uma delas.
     if let Change::Replace { host, .. } | Change::Move { host, .. } | Change::Remove { host } =
@@ -382,11 +386,18 @@ pub fn apply(config: &SshConfig, change: &Change, backups: Option<&Backups>) -> 
     }
 
     // 2. Backup.
+    // Guardamos os caminhos das cópias para devolvê-los a quem chamou (o
+    // `App` os mostra no rodapé). `save` devolve `Option<PathBuf>`: `None`
+    // quando não havia o que copiar (arquivo ainda não existe).
+    let mut saved = Vec::new();
     if let Some(backups) = backups {
         for file in touched_files(config, change) {
-            backups
+            let copy = backups
                 .save(&config.workdir, &file)
                 .context("backup falhou; nada foi gravado")?;
+            // `extend` com um `Option`: `Option` é iterável (zero ou um
+            // item), então `Some(x)` acrescenta `x` e `None` não faz nada.
+            saved.extend(copy);
         }
     }
 
@@ -394,19 +405,20 @@ pub fn apply(config: &SshConfig, change: &Change, backups: Option<&Backups>) -> 
     match change {
         Change::Add { file, block } => {
             append_block(file, block)?;
-            ensure_included(config, file)
+            ensure_included(config, file)?;
         }
-        Change::Replace { host, block } => replace_block(host, block),
+        Change::Replace { host, block } => replace_block(host, block)?,
         Change::Move { host, to, block } => {
             // Grava o destino antes de apagar a origem, para nunca perder o
             // host. O Include vem por último porque desloca as linhas do
             // config principal.
             append_block(to, block)?;
             remove_block(host)?;
-            ensure_included(config, to)
+            ensure_included(config, to)?;
         }
-        Change::Remove { host } => remove_block(host),
+        Change::Remove { host } => remove_block(host)?,
     }
+    Ok(saved)
 }
 
 #[cfg(test)]

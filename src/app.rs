@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
 
 use fuzzy_matcher::skim::SkimMatcherV2;
 // Importamos o trait `FuzzyMatcher` só para ganhar o método `fuzzy_match` no
@@ -26,6 +27,7 @@ use ratatui::widgets::ListState;
 
 use crate::backup::Backups;
 use crate::connectivity;
+use crate::effective::{self, EffectiveConfig};
 use crate::form::{HostForm, FIELDS};
 use crate::ssh_config::{
     canonical, read_block, render_edit, render_new, Change, Entry, HostLocation, SshConfig, SshHost,
@@ -33,6 +35,9 @@ use crate::ssh_config::{
 
 /// Quantos hosts PageUp/PageDown pulam.
 const PAGE: usize = 10;
+
+/// Por quanto tempo a mensagem do rodapé fica visível.
+const STATUS_TTL: Duration = Duration::from_secs(4);
 
 /// Telas da aplicação. Só uma fica ativa por vez.
 ///
@@ -80,11 +85,41 @@ pub struct Popup {
 pub struct Pending {
     pub change: Change,
     pub title: &'static str,
+    /// Mensagem do rodapé depois de gravar ("Host web salvo").
+    pub done: String,
     pub preview: Vec<String>,
     /// Tela para onde Esc volta.
     pub back: Screen,
     /// Host a selecionar depois de gravar.
     pub select: Option<String>,
+}
+
+/// O que o painel de detalhes mostra. `Tab` alterna entre os dois.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Details {
+    /// O bloco como está no arquivo.
+    #[default]
+    File,
+    /// O que o ssh vai usar de fato (`ssh -G`).
+    Effective,
+}
+
+/// Configuração efetiva já carregada, junto com o nome do host a que se
+/// refere. O nome serve de chave de cache: só rodamos o `ssh -G` de novo
+/// quando a seleção muda para outro host.
+pub struct Effective {
+    pub host: String,
+    pub result: Result<EffectiveConfig, String>,
+}
+
+/// Mensagem temporária do rodapé.
+///
+/// `Instant` é um instante do relógio *monotônico*: só serve para medir
+/// intervalos (não sabe a data), mas nunca anda para trás, mesmo se o
+/// relógio do sistema for ajustado. É o tipo certo para "há quanto tempo?".
+pub struct Status {
+    pub text: String,
+    pub since: Instant,
 }
 
 /// Estado da tela de busca.
@@ -122,6 +157,11 @@ pub struct App {
     matcher: SkimMatcherV2,
     /// Política de backup. `None` nos testes e quando o usuário desliga.
     backups: Option<Backups>,
+    pub details: Details,
+    /// Cache da configuração efetiva do host selecionado.
+    pub effective: Option<Effective>,
+    /// Mensagem do rodapé, se houver uma recente.
+    pub status: Option<Status>,
 }
 
 impl App {
@@ -140,6 +180,9 @@ impl App {
             ping: None,
             matcher: SkimMatcherV2::default(),
             backups: None,
+            details: Details::File,
+            effective: None,
+            status: None,
         };
         // Duas linhas em vez de `app.select_index(app.host_indices().next())`.
         // Na versão de uma linha, o iterador de `host_indices()` mantém `app`
@@ -272,7 +315,12 @@ impl App {
         // compila: é um bom jeito de sentir o "NLL" (non-lexical lifetimes),
         // em que o empréstimo termina no último uso, não no fim do bloco.
         match SshConfig::load(&self.config.workdir.clone()) {
-            Ok(config) => self.config = config,
+            Ok(config) => {
+                self.config = config;
+                // Os arquivos podem ter mudado: a configuração efetiva em
+                // cache pode estar velha. `tick` recarrega quando precisar.
+                self.effective = None;
+            }
             // `{e:#}` é o formato "alternativo" do anyhow: mostra o erro e
             // toda a cadeia de contexto, como "gravando x: Permission denied".
             // `return self.error(...)` funciona porque `error` também
@@ -292,7 +340,44 @@ impl App {
         self.select_index(next);
     }
 
-    // ---- popups e ping -------------------------------------------------
+    // ---- popups, rodapé e ping -----------------------------------------
+
+    /// Mostra uma mensagem no rodapé por alguns segundos.
+    ///
+    /// `impl Into<String>` aceita tanto `&str` quanto `String`: quem chama
+    /// escreve `notify("texto")` ou `notify(format!(...))`, e a conversão
+    /// acontece aqui dentro.
+    fn notify(&mut self, text: impl Into<String>) {
+        self.status = Some(Status {
+            text: text.into(),
+            since: Instant::now(),
+        });
+    }
+
+    /// Texto curto sobre os backups feitos, para juntar à mensagem do rodapé:
+    /// " · backup: config/2026-12-14_10-30-05.123". Mostra o caminho relativo
+    /// à pasta de backups, que é o que diferencia uma cópia da outra.
+    fn backup_note(&self, saved: &[PathBuf]) -> String {
+        let Some(backups) = &self.backups else {
+            return String::new();
+        };
+        let names: Vec<String> = saved
+            .iter()
+            // `strip_prefix` dá `Err` se o caminho não começar com a pasta;
+            // `unwrap_or(p)` usa então o caminho inteiro.
+            .map(|p| {
+                p.strip_prefix(backups.dir())
+                    .unwrap_or(p)
+                    .display()
+                    .to_string()
+            })
+            .collect();
+        match names.as_slice() {
+            [] => String::new(),
+            [one] => format!(" · backup: {one}"),
+            many => format!(" · backups: {}", many.join(", ")),
+        }
+    }
 
     fn error(&mut self, message: String) {
         self.popup = Some(Popup {
@@ -303,6 +388,16 @@ impl App {
 
     /// Chamado a cada volta do loop: recebe resultados de tarefas em segundo plano.
     pub fn tick(&mut self) {
+        // A mensagem do rodapé some sozinha. `is_some_and` testa o conteúdo
+        // do `Option` sem tirá-lo de lá; `elapsed()` é o tempo desde `since`.
+        if self
+            .status
+            .as_ref()
+            .is_some_and(|s| s.since.elapsed() >= STATUS_TTL)
+        {
+            self.status = None;
+        }
+        self.refresh_effective();
         // `if let Some(rx) = &self.ping`: empresta o receptor sem tirá-lo do
         // `Option`.
         if let Some(rx) = &self.ping {
@@ -320,6 +415,45 @@ impl App {
                 Err(TryRecvError::Disconnected) => self.ping = None,
             }
         }
+    }
+
+    /// Carrega a configuração efetiva do host selecionado, se o painel a
+    /// estiver mostrando e o cache for de outro host (ou não existir).
+    ///
+    /// Roda dentro do `tick`, ou seja, antes de cada desenho. O `ssh -G` leva
+    /// alguns milissegundos, o que não chega a travar a navegação; e com o
+    /// cache, só roda uma vez por host selecionado.
+    fn refresh_effective(&mut self) {
+        if self.details != Details::Effective || self.screen != Screen::List {
+            return;
+        }
+        let Some(host) = self.selected_host() else {
+            self.effective = None;
+            return;
+        };
+        // `is_some_and` de novo: "existe cache E ele é deste host?".
+        if self
+            .effective
+            .as_ref()
+            .is_some_and(|e| e.host == host.name())
+        {
+            return;
+        }
+        self.effective = Some(Effective {
+            host: host.name().to_string(),
+            result: effective::load(host),
+        });
+    }
+
+    /// O ssh lê o `~/.ssh/config` deste config? Falso quando o workdir é
+    /// outra pasta: aí `ssh <host>` (o Enter) e `ssh -G` ignoram os arquivos
+    /// mostrados na lista, e o painel efetivo avisa isso.
+    pub fn ssh_uses_workdir(&self) -> bool {
+        // `is_none_or`: verdadeiro se for `None` (sem home, não há com o que
+        // comparar) ou se a closure devolver verdadeiro para o valor.
+        home::home_dir().is_none_or(|home| {
+            canonical(&home.join(".ssh/config")) == canonical(&self.config.main_config_path())
+        })
     }
 
     pub fn ping_running(&self) -> bool {
@@ -356,6 +490,7 @@ impl App {
             "a          adicionar host",
             "e          editar host (formulário)",
             "E          abrir o arquivo do host no $EDITOR",
+            "Tab        detalhes: arquivo ⇄ efetiva (ssh -G)",
             "d          excluir host",
             "p          testar porta TCP",
             "r          recarregar arquivos",
@@ -409,8 +544,11 @@ impl App {
     /// usuário pode ter mudado qualquer coisa) e mostra o erro, se houver.
     pub fn editor_finished(&mut self, result: Result<(), String>) {
         self.reload(None);
-        if let Err(e) = result {
-            self.error(e);
+        match result {
+            Err(e) => self.error(e),
+            // Só avisa se a recarga não abriu um popup de erro.
+            Ok(()) if self.popup.is_none() => self.notify("Editor fechado · arquivos recarregados"),
+            Ok(()) => {}
         }
     }
 
@@ -473,7 +611,22 @@ impl App {
             KeyCode::Char('E') => return self.open_in_editor(),
             KeyCode::Char('d') => self.ask_delete(),
             KeyCode::Char('p') => self.start_ping(),
-            KeyCode::Char('r') => self.reload(None),
+            KeyCode::Char('r') => {
+                self.reload(None);
+                // Sem popup de erro, a recarga deu certo.
+                if self.popup.is_none() {
+                    let count = self.config.hosts().count();
+                    // `if` é uma expressão: devolve o valor do ramo escolhido.
+                    let plural = if count == 1 { "" } else { "s" };
+                    self.notify(format!("Arquivos recarregados · {count} host{plural}"));
+                }
+            }
+            KeyCode::Tab => {
+                self.details = match self.details {
+                    Details::File => Details::Effective,
+                    Details::Effective => Details::File,
+                };
+            }
             KeyCode::Char('?') => self.show_help(),
             _ => {}
         }
@@ -676,9 +829,13 @@ impl App {
             Ok(self.config.file_for_folder(self.form.folder()))
         };
 
+        // Nome do host para a mensagem do rodapé. `unwrap_or_default` usa a
+        // `String` vazia se não houver nome (a validação acima já impede).
+        let name = spec.names.first().cloned().unwrap_or_default();
+
         // Desestruturação de tupla direto no `let`: o `match` devolve
-        // `(Change, &str)`.
-        let (change, title) = match editing {
+        // `(Change, &str, String)`.
+        let (change, title, done) = match editing {
             None => {
                 let file = folder_file()?;
                 (
@@ -687,6 +844,7 @@ impl App {
                         block: render_new(&spec),
                     },
                     "Adicionar host",
+                    format!("Host {name} adicionado"),
                 )
             }
             Some(loc) => {
@@ -709,6 +867,7 @@ impl App {
                             block,
                         },
                         "Salvar alterações",
+                        format!("Host {name} salvo"),
                     )
                 } else {
                     (
@@ -718,6 +877,13 @@ impl App {
                             block,
                         },
                         "Mover host",
+                        // Pasta vazia é o config principal.
+                        match self.form.folder() {
+                            "" => format!("Host {name} movido para o config principal"),
+                            folder => {
+                                format!("Host {name} movido para {}/", folder.trim_matches('/'))
+                            }
+                        },
                     )
                 }
             }
@@ -729,6 +895,7 @@ impl App {
             preview: change.block().to_vec(),
             change,
             title,
+            done,
             back: Screen::Form,
             select: spec.names.first().cloned(),
         })
@@ -740,12 +907,14 @@ impl App {
         };
         // Anotação de tipo (`: HostLocation`) para que o `.into()` saiba o
         // destino da conversão.
+        let done = format!("Host {} excluído", host.name());
         let loc: HostLocation = host.into();
         match read_block(&loc) {
             Ok(preview) => {
                 self.pending = Some(Pending {
                     change: Change::Remove { host: loc },
                     title: "Excluir host",
+                    done,
                     preview,
                     back: Screen::List,
                     select: None,
@@ -769,13 +938,18 @@ impl App {
                     return;
                 };
                 self.screen = Screen::List;
-                if let Err(e) = self.config.apply(&pending.change, self.backups.as_ref()) {
-                    self.error(format!("{e:#}"));
-                }
+                let result = self.config.apply(&pending.change, self.backups.as_ref());
                 // Recarrega sempre, mesmo após erro: a tela passa a refletir
                 // o que está de fato nos arquivos. `as_deref()` converte
                 // `Option<String>` em `Option<&str>`.
                 self.reload(pending.select.as_deref());
+                match result {
+                    Ok(saved) => {
+                        let note = self.backup_note(&saved);
+                        self.notify(format!("{}{note}", pending.done));
+                    }
+                    Err(e) => self.error(format!("{e:#}")),
+                }
             }
             _ => {}
         }
@@ -1029,6 +1203,81 @@ mod tests {
         app.editor_finished(Err("o editor falhou".into()));
         assert_eq!(app.config.hosts().count(), 2);
         assert_eq!(app.popup.as_ref().unwrap().message, "o editor falhou");
+    }
+
+    /// Texto da mensagem do rodapé (ou "" se não houver).
+    fn status_text(app: &App) -> &str {
+        app.status.as_ref().map_or("", |s| s.text.as_str())
+    }
+
+    #[test]
+    fn saving_shows_status_with_backup_name() {
+        let (_dir, app) = app_with("Host a\nHost b\n");
+        let (_store, mut app) = with_temp_backups(app);
+        press(&mut app, KeyCode::Char('d'));
+        press(&mut app, KeyCode::Char('y'));
+        let text = status_text(&app);
+        assert!(
+            text.starts_with("Host a excluído · backup: config/"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn moving_names_the_target_folder() {
+        let (_dir, mut app) = app_with("Host a\n");
+        press(&mut app, KeyCode::Char('e'));
+        app.form.values[FOLDER] = "work/".into();
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Enter);
+        // Sem backups (o `App` dos testes não tem), não há nota de backup.
+        assert_eq!(status_text(&app), "Host a movido para work/");
+    }
+
+    #[test]
+    fn failed_save_shows_popup_not_status() {
+        let (dir, mut app) = app_with("Host a\n");
+        press(&mut app, KeyCode::Char('d'));
+        fs::write(dir.path().join("config"), "Host x\n").unwrap();
+        press(&mut app, KeyCode::Char('y'));
+        assert!(app.popup.is_some());
+        assert!(app.status.is_none());
+    }
+
+    #[test]
+    fn status_expires_after_ttl() {
+        let (_dir, mut app) = app_with("Host a\n");
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(status_text(&app), "Arquivos recarregados · 1 host");
+        app.tick();
+        assert!(app.status.is_some(), "ainda não expirou");
+        // Em vez de esperar 4 segundos, "envelhecemos" a mensagem.
+        // `checked_sub` devolve `None` se o instante ficasse antes do início
+        // do relógio; num teste isso não acontece.
+        app.status.as_mut().unwrap().since = Instant::now().checked_sub(STATUS_TTL).unwrap();
+        app.tick();
+        assert!(app.status.is_none());
+    }
+
+    #[test]
+    fn tab_toggles_details_panel() {
+        let (_dir, mut app) = app_with("Host a\n");
+        assert_eq!(app.details, Details::File);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.details, Details::Effective);
+        press(&mut app, KeyCode::Tab);
+        assert_eq!(app.details, Details::File);
+    }
+
+    #[test]
+    fn reload_drops_effective_cache() {
+        let (_dir, mut app) = app_with("Host a\n");
+        app.effective = Some(Effective {
+            host: "a".into(),
+            result: Err("velho".into()),
+        });
+        app.reload(None);
+        assert!(app.effective.is_none());
     }
 
     #[test]

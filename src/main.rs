@@ -34,6 +34,7 @@ mod backup;
 mod config;
 mod connectivity;
 mod editor;
+mod effective;
 mod form;
 mod ssh_config;
 mod tui;

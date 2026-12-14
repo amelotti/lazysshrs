@@ -286,6 +286,36 @@ O código original também deixava a **captura de mouse** ligada durante o ssh,
 o que injetava sequências de escape estranhas na sessão remota. Como o app
 não usa o mouse, a captura foi removida.
 
+## `tick`: trabalho entre um quadro e outro
+
+O loop chama `app.tick()` antes de cada `draw`. É onde ficam as tarefas que
+não são reação a uma tecla:
+
+- **receber resultados de threads** (o teste de porta, via canal);
+- **expirar a mensagem do rodapé**: `Status` guarda o `Instant` em que foi
+  criada, e o `tick` a apaga depois de `STATUS_TTL`. Como o loop acorda pelo
+  menos uma vez por segundo (o `poll` tem timeout), a mensagem some mesmo sem
+  nenhuma tecla;
+- **atualizar estado derivado**: com o painel efetivo aberto (`Tab`), o
+  `refresh_effective` roda `ssh -G` para o host selecionado.
+
+O último ponto mostra uma regra da arquitetura: **a UI nunca faz E/S**.
+`ui::render` só lê `app.effective`, um cache com o nome do host a que se
+refere. Se a seleção mudou, o `tick` vê que o nome não bate e recarrega; se
+não mudou, não faz nada. Cada host custa um `ssh -G` só, e o `reload` apaga o
+cache, porque os arquivos podem ter mudado.
+
+```rust
+if self.effective.as_ref().is_some_and(|e| e.host == host.name()) {
+    return;                         // cache válido
+}
+self.effective = Some(Effective { host: ..., result: effective::load(host) });
+```
+
+Guardar a chave junto do valor é a forma mais simples de invalidação de
+cache: em vez de lembrar de limpar o cache em cada lugar que muda a seleção
+(teclas, busca, reload...), quem *lê* confere se o cache ainda vale.
+
 ## Eventos: detalhes que pegam desprevenido
 
 - **Press e Release**: no Windows, o crossterm envia um evento ao apertar e
